@@ -285,16 +285,12 @@ fun EmAiApp(activity: MainActivity) {
                     })
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    // Header: amplop All Mail, judul, cari, titik tiga
+                    // Header: judul folder, cari, titik tiga
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Icon(Icons.Filled.Mail, "All Mail", tint = Txt,
-                            modifier = Modifier.size(22.dp).clickable {
-                                folder = "All Mail"; selMode = false
-                            })
                         Text(
                             when {
                                 selMode && checked.isNotEmpty() -> "Hapus ${checked.size} pesan"
