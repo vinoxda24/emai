@@ -450,13 +450,13 @@ fun EmAiApp(activity: MainActivity) {
                         .clip(CircleShape).background(Panel)
                         .clickable { drawerOpen = !drawerOpen; sheetOpen = false },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Menu, "Menu", tint = accent, modifier = Modifier.size(21.dp)) }
+                ) { Icon(Icons.Filled.Menu, "Menu", tint = accent, modifier = Modifier.size(30.dp)) }
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(18.dp).size(52.dp)
                         .clip(CircleShape).background(Panel)
                         .clickable { compose = Triple("", "", "") },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Edit, "Tulis", tint = accent, modifier = Modifier.size(21.dp)) }
+                ) { Icon(Icons.Filled.Edit, "Tulis", tint = accent, modifier = Modifier.size(30.dp)) }
 
                 // Area kosong nutup drawer/sheet
                 if (drawerOpen || sheetOpen) {
@@ -479,8 +479,8 @@ fun EmAiApp(activity: MainActivity) {
                     ) {
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
                         Column(
-                            Modifier.width(186.dp).clip(RoundedCornerShape(24.dp))
-                                .background(Panel).padding(10.dp)
+                            Modifier.width(320.dp).clip(RoundedCornerShape(28.dp))
+                                .background(Panel).padding(14.dp)
                         ) {
                             val menu = listOf(
                                 Triple("Spam", Icons.Filled.Warning, null as String?),
@@ -500,12 +500,12 @@ fun EmAiApp(activity: MainActivity) {
                                                 .background(if (on) accent else Color.Transparent)
                                                 .clickable {
                                                     folder = label; drawerOpen = false; selMode = false
-                                                }.padding(vertical = 10.dp),
+                                                }.padding(vertical = 16.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(icon, label,
                                                 tint = if (on) Bg else Txt,
-                                                modifier = Modifier.size(21.dp))
+                                                modifier = Modifier.size(30.dp))
                                             if (badge != null) {
                                                 Text(badge, color = accent, fontSize = 10.sp,
                                                     fontWeight = FontWeight.ExtraBold,
@@ -521,32 +521,32 @@ fun EmAiApp(activity: MainActivity) {
                         }
                         // Panel email kecil di bawah menu
                         Row(
-                            Modifier.width(186.dp).clip(RoundedCornerShape(20.dp))
+                            Modifier.width(320.dp).clip(RoundedCornerShape(24.dp))
                                 .background(Panel)
                                 .clickable { sheetOpen = true }
-                                .padding(8.dp),
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val initials = (active?.name ?: "?").take(2).uppercase()
                             Box(
-                                Modifier.size(32.dp).clip(CircleShape)
+                                Modifier.size(46.dp).clip(CircleShape)
                                     .border(2.dp, accent, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(initials, color = accent, fontSize = 10.sp,
+                                Text(initials, color = accent, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold)
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(active?.name ?: "Belum ada akun", color = Txt,
-                                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(active?.email ?: "Klik + buat tambah", color = Muted,
-                                    fontSize = 10.sp, maxLines = 1,
+                                    fontSize = 13.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
                             }
                             Icon(Icons.Filled.KeyboardArrowUp, null, tint = Muted,
-                                modifier = Modifier.size(18.dp))
+                                modifier = Modifier.size(26.dp))
                         }
                     }
                 }
