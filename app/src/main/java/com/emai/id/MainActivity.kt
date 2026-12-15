@@ -1,0 +1,989 @@
+package com.emai.id
+
+import android.content.Context
+import android.os.Build
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.*
+import kotlin.math.roundToInt
+
+val Bg = Color(0xFF1A1726)
+val Panel = Color(0xFF262138)
+val Cell = Color(0xFF332D4D)
+val Txt = Color(0xFFECE9F7)
+val Muted = Color(0xFFA79FC4)
+val Accent0 = Color(0xFFB7A6FF)
+
+class MainActivity : FragmentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { EmAiApp(this) }
+    }
+}
+
+fun vibrate(ctx: Context) {
+    val v = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+    if (Build.VERSION.SDK_INT >= 26)
+        v.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+    else @Suppress("DEPRECATION") v.vibrate(40)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun EmAiApp(activity: FragmentActivity) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var dynamic by remember { mutableStateOf(Store.setting(ctx, "dynamic", true)) }
+    val accent = if (dynamic && Build.VERSION.SDK_INT >= 31)
+        dynamicDarkColorScheme(ctx).primary else Accent0
+    var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
+
+    var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
+    var activeId by remember { mutableStateOf(Store.activeId(ctx)) }
+    val active = accounts.firstOrNull { it.id == activeId } ?: accounts.firstOrNull()
+
+    var folder by remember { mutableStateOf("Inbox") }
+    var swipeTitle by remember { mutableStateOf<String?>(null) }
+    var msgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+
+    var drawerOpen by remember { mutableStateOf(false) }
+    var sheetOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var compose by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var ctxMsg by remember { mutableStateOf<Msg?>(null) }
+    var ctxAcc by remember { mutableStateOf<Account?>(null) }
+    var addOpen by remember { mutableStateOf(false) }
+    var editAcc by remember { mutableStateOf<Account?>(null) }
+    var selMode by remember { mutableStateOf(false) }
+    var checked by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var undoMsg by remember { mutableStateOf<Msg?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var locked by remember { mutableStateOf(Store.pin(ctx).isNotEmpty()) }
+
+    fun refresh() {
+        val acc = active ?: run { msgs = emptyList(); return }
+        msgs = Store.cachedMsgs(ctx, acc.id, folder)
+        loading = true; error = null
+        scope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { ImapClient(acc).fetch(folder) }
+                msgs = fresh
+                Store.cacheMsgs(ctx, acc.id, folder, fresh)
+            } catch (e: Exception) {
+                error = e.message ?: "Gagal memuat"
+            } finally { loading = false }
+        }
+    }
+    LaunchedEffect(active?.id, folder) { if (!locked) refresh() }
+    LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
+
+    fun imapAction(uids: List<Long>, action: String, after: () -> Unit = {}) {
+        val acc = active ?: return
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { ImapClient(acc).action(folder, uids, action) }
+                after()
+            } catch (e: Exception) { toast = e.message; refresh() }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) toast = if (Backup.exportTo(ctx, uri)) "Backup tersimpan" else "Backup gagal"
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            if (Backup.importFrom(ctx, uri)) {
+                accounts = Store.loadAccounts(ctx); activeId = Store.activeId(ctx)
+                dynamic = Store.setting(ctx, "dynamic", true)
+                toast = "Restore berhasil"; refresh()
+            } else toast = "Restore gagal"
+        }
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Bg, surface = Panel)) {
+        Box(Modifier.fillMaxSize().background(Bg)) {
+            if (locked) {
+                LockScreen(accent, activity) { locked = false }
+            } else if (settingsOpen) {
+                SettingsScreen(
+                    accent, dynamic, notif,
+                    onBack = { settingsOpen = false },
+                    onDynamic = { dynamic = it; Store.setSetting(ctx, "dynamic", it) },
+                    onNotif = { notif = it; Store.setSetting(ctx, "notif", it) },
+                    onBackup = { exportLauncher.launch("emai-backup.json") },
+                    onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onSetPin = { Store.setPin(ctx, it); toast = if (it.isEmpty()) "Kunci app mati" else "PIN tersimpan" },
+                    hasPin = Store.pin(ctx).isNotEmpty(),
+                )
+            } else if (compose != null) {
+                ComposeScreen(accent, compose!!,
+                    onBack = { compose = null },
+                    onSend = { to, subj, body ->
+                        val acc = active
+                        if (acc == null) { toast = "Belum ada akun" }
+                        else scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { smtpSend(acc, to, subj, body) }
+                                toast = "Terkirim"; compose = null
+                            } catch (e: Exception) { toast = e.message }
+                        }
+                    })
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    // Header: amplop All Mail, judul, cari, titik tiga
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Filled.Mail, "All Mail", tint = Txt,
+                            modifier = Modifier.size(22.dp).clickable {
+                                folder = "All Mail"; selMode = false
+                            })
+                        Text(
+                            when {
+                                selMode && checked.isNotEmpty() -> "Hapus ${checked.size} pesan"
+                                selMode -> "Pilih pesan"
+                                swipeTitle != null -> swipeTitle!!
+                                else -> folder
+                            },
+                            color = Txt, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (loading) CircularProgressIndicator(
+                            Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
+                        Icon(Icons.Filled.Search, "Cari", tint = Txt,
+                            modifier = Modifier.size(22.dp).clickable { searchOpen = !searchOpen })
+                        Icon(Icons.Filled.MoreVert, "Pengaturan", tint = Txt,
+                            modifier = Modifier.size(22.dp).clickable { settingsOpen = true })
+                    }
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            placeholder = { Text("Cari pengirim / subjek") }, singleLine = true,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (selMode) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                                    .background(Panel).clickable {
+                                        checked = msgs.map { it.uid }.toSet()
+                                    }.padding(10.dp),
+                                contentAlignment = Alignment.Center
+                            ) { Text("Tandai semua", color = Txt, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                                    .background(accent).clickable {
+                                        val uids = checked.toList()
+                                        msgs = msgs.filter { it.uid !in checked }
+                                        selMode = false; checked = emptySet()
+                                        imapAction(uids, "delete")
+                                    }.padding(10.dp),
+                                contentAlignment = Alignment.Center
+                            ) { Text("Hapus", color = Bg, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    val pullState = rememberPullToRefreshState()
+                    PullToRefreshBox(
+                        isRefreshing = loading, onRefresh = { refresh() },
+                        state = pullState, modifier = Modifier.weight(1f)
+                    ) {
+                        val shown = msgs.filter {
+                            search.isBlank() || it.from.contains(search, true) ||
+                                it.subject.contains(search, true)
+                        }
+                        if (active == null) {
+                            Column(
+                                Modifier.fillMaxSize().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text("Belum ada akun", color = Txt, fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                Text("Tambah akun email + password aplikasi (IMAP). " +
+                                    "Gmail: verifikasi 2 langkah lalu buat App Password.",
+                                    color = Muted, fontSize = 13.sp)
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = { addOpen = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
+                                ) { Text("+ Tambah akun") }
+                            }
+                        } else if (shown.isEmpty() && !loading) {
+                            Column(
+                                Modifier.fillMaxSize().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(error ?: "Tidak ada pesan", color = Muted, fontSize = 14.sp)
+                                Spacer(Modifier.height(12.dp))
+                                Button(onClick = { refresh() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
+                                ) { Text("Coba lagi") }
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(shown, key = { it.uid }) { m ->
+                                    MsgRow(
+                                        m, accent, selMode, m.uid in checked,
+                                        onSwipeTitle = { swipeTitle = it },
+                                        onReply = {
+                                            compose = Triple(
+                                                extractEmail(m.from),
+                                                if (m.subject.startsWith("Re:")) m.subject else "Re: ${m.subject}",
+                                                "\n\n--- ${m.from} ---\n${m.subject}")
+                                        },
+                                        onArchive = {
+                                            msgs = msgs.filter { it.uid != m.uid }
+                                            undoMsg = m
+                                            scope.launch {
+                                                delay(2000)
+                                                if (undoMsg?.uid == m.uid) {
+                                                    undoMsg = null
+                                                    imapAction(listOf(m.uid), "archive")
+                                                }
+                                            }
+                                        },
+                                        onLongPress = { vibrate(ctx); ctxMsg = m },
+                                        onClick = {
+                                            if (selMode) {
+                                                checked = if (m.uid in checked) checked - m.uid
+                                                else checked + m.uid
+                                            } else {
+                                                msgs = msgs.map {
+                                                    if (it.uid == m.uid) it.copy(seen = true) else it
+                                                }
+                                                if (!m.seen) imapAction(listOf(m.uid), "seen")
+                                                compose = Triple(extractEmail(m.from),
+                                                    "Re: ${m.subject}", "")
+                                            }
+                                        },
+                                        onStar = {
+                                            val star = !m.starred
+                                            msgs = msgs.map {
+                                                if (it.uid == m.uid) it.copy(starred = star) else it
+                                            }
+                                            imapAction(listOf(m.uid), if (star) "star" else "unstar")
+                                        },
+                                    )
+                                    HorizontalDivider(color = Panel, thickness = 1.dp)
+                                }
+                                item { Spacer(Modifier.height(96.dp)) }
+                            }
+                        }
+                    }
+                }
+
+                // Burger bulat bawah kiri + tulis bulat bawah kanan (bg sama)
+                Box(
+                    Modifier.align(Alignment.BottomStart).padding(18.dp).size(52.dp)
+                        .clip(CircleShape).background(Panel)
+                        .clickable { drawerOpen = !drawerOpen; sheetOpen = false },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Menu, "Menu", tint = accent, modifier = Modifier.size(21.dp)) }
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(18.dp).size(52.dp)
+                        .clip(CircleShape).background(Panel)
+                        .clickable { compose = Triple("", "", "") },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Edit, "Tulis", tint = accent, modifier = Modifier.size(21.dp)) }
+
+                // Area kosong nutup drawer/sheet
+                if (drawerOpen || sheetOpen) {
+                    Box(Modifier.fillMaxSize().clickable {
+                        drawerOpen = false; sheetOpen = false
+                    })
+                }
+
+                // Drawer melayang di bawah
+                AnimatedVisibility(
+                    visible = drawerOpen && !sheetOpen,
+                    enter = slideInHorizontally { -it } + fadeIn(),
+                    exit = if (sheetOpen) slideOutVertically { it } + fadeOut()
+                    else slideOutHorizontally { -it } + fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomStart)
+                ) {
+                    Column(
+                        Modifier.padding(start = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
+                        Column(
+                            Modifier.width(186.dp).clip(RoundedCornerShape(24.dp))
+                                .background(Panel).padding(10.dp)
+                        ) {
+                            val menu = listOf(
+                                Triple("Spam", Icons.Filled.Warning, null as String?),
+                                Triple("Sent", Icons.AutoMirrored.Filled.Send, null),
+                                Triple("Drafts", Icons.Filled.Description, null),
+                                Triple("Bin", Icons.Filled.Delete, null),
+                                Triple("Outbox", Icons.Filled.Upload, null),
+                                Triple("Inbox", Icons.Filled.Inbox,
+                                    msgs.count { !it.seen }.takeIf { it > 0 }?.toString()),
+                            )
+                            menu.chunked(3).forEach { row ->
+                                Row(Modifier.fillMaxWidth()) {
+                                    row.forEach { (label, icon, badge) ->
+                                        val on = folder == label
+                                        Box(
+                                            Modifier.weight(1f).clip(RoundedCornerShape(99.dp))
+                                                .background(if (on) accent else Color.Transparent)
+                                                .clickable {
+                                                    folder = label; drawerOpen = false; selMode = false
+                                                }.padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(icon, label,
+                                                tint = if (on) Bg else Txt,
+                                                modifier = Modifier.size(21.dp))
+                                            if (badge != null) {
+                                                Text(badge, color = accent, fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.align(Alignment.TopEnd)
+                                                        .clip(RoundedCornerShape(99.dp))
+                                                        .background(Bg)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Panel email kecil di bawah menu
+                        Row(
+                            Modifier.width(186.dp).clip(RoundedCornerShape(20.dp))
+                                .background(Panel)
+                                .clickable { sheetOpen = true }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val initials = (active?.name ?: "?").take(2).uppercase()
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape)
+                                    .border(2.dp, accent, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(initials, color = accent, fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(active?.name ?: "Belum ada akun", color = Txt,
+                                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(active?.email ?: "Klik + buat tambah", color = Muted,
+                                    fontSize = 10.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Filled.KeyboardArrowUp, null, tint = Muted,
+                                modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                // List akun naik dari bawah, 2 baris, panel sempit
+                AnimatedVisibility(
+                    visible = sheetOpen,
+                    enter = slideInVertically { it } + fadeIn(),
+                    exit = slideOutVertically { it } + fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomStart)
+                ) {
+                    Box(
+                        Modifier.padding(start = 10.dp, bottom = 10.dp).width(248.dp)
+                            .clip(RoundedCornerShape(20.dp)).background(Panel).padding(10.dp)
+                    ) {
+                        Column {
+                            Box(
+                                Modifier.align(Alignment.CenterHorizontally).width(34.dp)
+                                    .height(4.dp).clip(RoundedCornerShape(99.dp))
+                                    .background(Color(0xFF4A4270))
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            accounts.chunked(2).forEach { row ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    row.forEach { acc ->
+                                        val on = acc.id == active?.id
+                                        Column(
+                                            Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (on) accent else Color.Transparent)
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        activeId = acc.id
+                                                        Store.setActiveId(ctx, acc.id)
+                                                        // list tak nutup, bg pindah
+                                                    },
+                                                    onLongClick = { vibrate(ctx); ctxAcc = acc },
+                                                ).padding(horizontal = 6.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(acc.name, fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (on) Bg else Txt,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(acc.email, fontSize = 8.5.sp,
+                                                color = if (on) Color(0xFF3D3660) else Muted,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            if (accounts.isEmpty())
+                                Text("Belum ada akun", color = Muted, fontSize = 12.sp)
+                        }
+                        Text("+", color = accent, fontSize = 26.sp,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .clickable { addOpen = true }
+                                .padding(horizontal = 4.dp))
+                    }
+                }
+
+                // Urungkan arsip 2 detik
+                if (undoMsg != null) {
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 86.dp)
+                            .clip(RoundedCornerShape(14.dp)).background(Cell)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Diarsipkan", color = Txt, fontSize = 13.sp)
+                        Text("Urungkan", color = accent, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                undoMsg?.let { msgs = (msgs + it).sortedByDescending { m -> m.uid } }
+                                undoMsg = null
+                            })
+                    }
+                }
+                if (toast != null) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp)
+                            .clip(RoundedCornerShape(14.dp)).background(Cell)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) { Text(toast!!, color = Txt, fontSize = 13.sp) }
+                }
+            }
+        }
+    }
+
+    // Popup tekan lama pesan (tanpa Balas/Arsip)
+    ctxMsg?.let { m ->
+        AlertDialog(
+            onDismissRequest = { ctxMsg = null },
+            containerColor = Cell,
+            title = { Text(m.subject, color = Txt, fontSize = 15.sp, maxLines = 2) },
+            text = {
+                Column {
+                    listOf("Balas semua", "Teruskan", "Tandai belum dibaca", "Bintang",
+                        "Spam", "Blokir pengirim", "Hapus").forEach { opt ->
+                        Text(opt, color = Txt, fontSize = 14.sp,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                ctxMsg = null
+                                when (opt) {
+                                    "Balas semua" -> compose = Triple(extractEmail(m.from),
+                                        "Re: ${m.subject}", "\n\n--- ${m.from} ---\n${m.subject}")
+                                    "Teruskan" -> compose = Triple("",
+                                        "Fwd: ${m.subject}", "\n\n--- ${m.from} ---\n${m.subject}")
+                                    "Tandai belum dibaca" -> {
+                                        msgs = msgs.map {
+                                            if (it.uid == m.uid) it.copy(seen = false) else it
+                                        }
+                                        imapAction(listOf(m.uid), "unseen")
+                                    }
+                                    "Bintang" -> {
+                                        val star = !m.starred
+                                        msgs = msgs.map {
+                                            if (it.uid == m.uid) it.copy(starred = star) else it
+                                        }
+                                        imapAction(listOf(m.uid), if (star) "star" else "unstar")
+                                    }
+                                    "Spam", "Blokir pengirim" -> {
+                                        msgs = msgs.filter { it.uid != m.uid }
+                                        imapAction(listOf(m.uid), "spam")
+                                        if (opt == "Blokir pengirim")
+                                            toast = "Dipindah ke Spam"
+                                    }
+                                    "Hapus" -> { selMode = true; checked = setOf(m.uid) }
+                                }
+                            }.padding(vertical = 10.dp))
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    // Menu tekan lama akun
+    ctxAcc?.let { acc ->
+        AlertDialog(
+            onDismissRequest = { ctxAcc = null },
+            containerColor = Cell,
+            title = { Text(acc.email, color = Txt, fontSize = 15.sp) },
+            text = {
+                Column {
+                    Text("Edit nama", color = Txt, modifier = Modifier.fillMaxWidth()
+                        .clickable { ctxAcc = null; editAcc = acc }.padding(vertical = 10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Notifikasi", color = Txt, modifier = Modifier.weight(1f))
+                        Switch(acc.notif, { v ->
+                            accounts = accounts.map {
+                                if (it.id == acc.id) it.copy(notif = v) else it
+                            }.toMutableList()
+                            Store.saveAccounts(ctx, accounts)
+                            ctxAcc = acc.copy(notif = v)
+                        })
+                    }
+                    Text("Hapus akun", color = Color(0xFFFF8A80),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            accounts = accounts.filter { it.id != acc.id }.toMutableList()
+                            Store.saveAccounts(ctx, accounts)
+                            if (activeId == acc.id) {
+                                activeId = accounts.firstOrNull()?.id ?: ""
+                                Store.setActiveId(ctx, activeId)
+                            }
+                            ctxAcc = null
+                        }.padding(vertical = 10.dp))
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    editAcc?.let { acc ->
+        var name by remember(acc.id) { mutableStateOf(acc.name) }
+        AlertDialog(
+            onDismissRequest = { editAcc = null },
+            containerColor = Cell,
+            title = { Text("Edit nama", color = Txt) },
+            text = {
+                OutlinedTextField(name, { name = it }, singleLine = true,
+                    label = { Text("Nama") })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    accounts = accounts.map {
+                        if (it.id == acc.id) it.copy(name = name.ifBlank { it.name }) else it
+                    }.toMutableList()
+                    Store.saveAccounts(ctx, accounts); editAcc = null
+                }) { Text("Simpan", color = accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editAcc = null }) { Text("Batal", color = Muted) }
+            },
+        )
+    }
+
+    if (addOpen) {
+        AddAccountDialog(accent,
+            onDismiss = { addOpen = false },
+            onSave = { acc, done ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { ImapClient(acc).testLogin() }
+                        accounts = (accounts + acc).toMutableList()
+                        Store.saveAccounts(ctx, accounts)
+                        activeId = acc.id; Store.setActiveId(ctx, acc.id)
+                        addOpen = false; sheetOpen = false; drawerOpen = false
+                        toast = "Akun tersambung"
+                    } catch (e: Exception) {
+                        done("Login gagal: ${e.message}")
+                    }
+                }
+            })
+    }
+}
+
+fun extractEmail(from: String): String =
+    Regex("""[\w.+-]+@[\w-]+\.[\w.]+""").find(from)?.value ?: from
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MsgRow(
+    m: Msg, accent: Color, selMode: Boolean, checked: Boolean,
+    onSwipeTitle: (String?) -> Unit, onReply: () -> Unit, onArchive: () -> Unit,
+    onLongPress: () -> Unit, onClick: () -> Unit, onStar: () -> Unit,
+) {
+    var dx by remember(m.uid) { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val threshold = with(density) { 110.dp.toPx() }
+    Row(
+        Modifier.fillMaxWidth()
+            .offset { IntOffset(dx.roundToInt(), 0) }
+            .background(when {
+                dx > 40 -> Color(0xFF2E4A3A)
+                dx < -40 -> Color(0xFF3A3660)
+                else -> Color.Transparent
+            })
+            .pointerInput(m.uid, selMode) {
+                if (!selMode) detectHorizontalDragGestures(
+                    onDragEnd = {
+                        when {
+                            dx > threshold -> onArchive()
+                            dx < -threshold -> onReply()
+                        }
+                        dx = 0f; onSwipeTitle(null)
+                    },
+                    onDragCancel = { dx = 0f; onSwipeTitle(null) },
+                ) { _, drag ->
+                    dx += drag
+                    onSwipeTitle(when {
+                        dx > 40 -> "Arsip"
+                        dx < -40 -> "Balas"
+                        else -> null
+                    })
+                }
+            }
+            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (selMode) {
+            Box(
+                Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+                    .background(if (checked) accent else Color.Transparent)
+                    .border(2.dp, if (checked) accent else Muted, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (checked) Text("✓", color = Bg, fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Row {
+                Text(
+                    m.from.substringBefore("<").trim().ifBlank { m.from },
+                    color = Txt, fontSize = 13.sp,
+                    fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(m.date, color = Muted, fontSize = 11.sp)
+            }
+            Text(
+                m.subject, color = if (m.seen) Muted else Txt, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Icon(
+            if (m.starred) Icons.Filled.Star else Icons.Filled.StarBorder,
+            "Bintang", tint = if (m.starred) accent else Muted,
+            modifier = Modifier.size(19.dp).clickable { onStar() }
+        )
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    accent: Color, dynamic: Boolean, notif: Boolean,
+    onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
+    onBackup: () -> Unit, onRestore: () -> Unit, onSetPin: (String) -> Unit,
+    hasPin: Boolean,
+) {
+    var pinOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali", tint = Txt,
+                modifier = Modifier.size(22.dp).clickable { onBack() })
+            Text("Pengaturan", color = Txt, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Column(
+            Modifier.padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Backup paling atas, ikon aja sebaris
+            Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel).padding(8.dp)) {
+                Text("Backup", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                Row(
+                    Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Cell)
+                            .clickable { onBackup() }.padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.Upload, "Backup semua sesi", tint = accent, modifier = Modifier.size(22.dp)) }
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Cell)
+                            .clickable { onRestore() }.padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.Download, "Restore backup", tint = accent, modifier = Modifier.size(22.dp)) }
+                }
+            }
+            Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel).padding(8.dp)) {
+                Text("Umum", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                SettingRow(Icons.Filled.Palette, "Tema warna dinamis", null, dynamic, onDynamic)
+                SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .clickable { pinOpen = true }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(Icons.Filled.Lock, null, tint = Txt, modifier = Modifier.size(20.dp))
+                    Column {
+                        Text("Kunci app", color = Txt, fontSize = 14.sp)
+                        Text(if (hasPin) "PIN aktif — klik buat ganti/hapus"
+                        else "PIN / sidik jari", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+    if (pinOpen) {
+        var pin by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pinOpen = false }, containerColor = Cell,
+            title = { Text("Kunci app (PIN)", color = Txt) },
+            text = {
+                Column {
+                    OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
+                        label = { Text("PIN baru (min 4 digit)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                    Text("Sidik jari bisa dipakai di layar kunci bila PIN aktif.",
+                        color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (pin.length >= 4) { onSetPin(pin); pinOpen = false }
+                }) { Text("Simpan", color = accent) }
+            },
+            dismissButton = {
+                Row {
+                    if (hasPin) TextButton(onClick = { onSetPin(""); pinOpen = false }) {
+                        Text("Hapus PIN", color = Color(0xFFFF8A80))
+                    }
+                    TextButton(onClick = { pinOpen = false }) { Text("Batal", color = Muted) }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun SettingRow(icon: ImageVector, title: String, sub: String?,
+               value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(icon, null, tint = Txt, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Txt, fontSize = 14.sp)
+            if (sub != null) Text(sub, color = Muted, fontSize = 12.sp)
+        }
+        Switch(value, onChange)
+    }
+}
+
+@Composable
+fun ComposeScreen(
+    accent: Color, init: Triple<String, String, String>,
+    onBack: () -> Unit, onSend: (String, String, String) -> Unit,
+) {
+    var to by remember { mutableStateOf(init.first) }
+    var subj by remember { mutableStateOf(init.second) }
+    var body by remember { mutableStateOf(init.third) }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali", tint = Txt,
+                modifier = Modifier.size(22.dp).clickable { onBack() })
+            Text("Tulis email", color = Txt, fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Filled.Send, "Kirim", tint = accent,
+                modifier = Modifier.size(22.dp).clickable { onSend(to, subj, body) })
+        }
+        OutlinedTextField(to, { to = it }, Modifier.fillMaxWidth(),
+            label = { Text("Ke") }, singleLine = true)
+        OutlinedTextField(subj, { subj = it }, Modifier.fillMaxWidth(),
+            label = { Text("Subjek") }, singleLine = true)
+        OutlinedTextField(body, { body = it },
+            Modifier.fillMaxWidth().weight(1f), label = { Text("Isi") })
+    }
+}
+
+@Composable
+fun AddAccountDialog(
+    accent: Color, onDismiss: () -> Unit,
+    onSave: (Account, (String) -> Unit) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var imap by remember { mutableStateOf("imap.gmail.com") }
+    var smtp by remember { mutableStateOf("smtp.gmail.com") }
+    var err by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Cell,
+        title = { Text("Tambah akun", color = Txt) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(name, { name = it }, label = { Text("Nama") }, singleLine = true)
+                OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                OutlinedTextField(pass, { pass = it },
+                    label = { Text("Password aplikasi") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                OutlinedTextField(imap, { imap = it.trim() },
+                    label = { Text("Server IMAP") }, singleLine = true)
+                OutlinedTextField(smtp, { smtp = it.trim() },
+                    label = { Text("Server SMTP") }, singleLine = true)
+                Text("Gmail: aktifkan verifikasi 2 langkah, buat App Password, " +
+                    "pakai itu di sini (bukan password utama).",
+                    color = Muted, fontSize = 12.sp)
+                if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && email.contains("@") && pass.isNotEmpty(), onClick = {
+                busy = true; err = null
+                onSave(
+                    Account(
+                        id = System.currentTimeMillis().toString(),
+                        name = name.ifBlank { email.substringBefore("@") },
+                        email = email, pass = pass, imapHost = imap, smtpHost = smtp,
+                    )
+                ) { e -> busy = false; err = e }
+            }) { Text("Sambungkan", color = accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }
+        },
+    )
+}
+
+@Composable
+fun LockScreen(accent: Color, activity: FragmentActivity, onUnlock: () -> Unit) {
+    val ctx = LocalContext.current
+    var pin by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Filled.Lock, null, tint = accent, modifier = Modifier.size(44.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("EmAi terkunci", color = Txt, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
+            label = { Text("PIN") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+        if (err) Text("PIN salah", color = Color(0xFFFF8A80), fontSize = 12.sp,
+            modifier = Modifier.padding(top = 8.dp))
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { if (pin == Store.pin(ctx)) onUnlock() else err = true },
+            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
+        ) { Text("Buka") }
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = {
+            val bm = BiometricManager.from(ctx)
+            if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+                BiometricManager.BIOMETRIC_SUCCESS) {
+                val prompt = BiometricPrompt(activity,
+                    ContextCompat.getMainExecutor(ctx),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(
+                            result: BiometricPrompt.AuthenticationResult) { onUnlock() }
+                    })
+                prompt.authenticate(
+                    BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Buka EmAi")
+                        .setNegativeButtonText("Pakai PIN")
+                        .build()
+                )
+            }
+        }) { Text("Pakai sidik jari", color = accent) }
+    }
+}

@@ -1,0 +1,242 @@
+package com.emai.id
+
+import android.util.Base64
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import javax.net.ssl.SSLSocketFactory
+
+data class Account(
+    val id: String,
+    var name: String,
+    var email: String,
+    var pass: String,
+    var imapHost: String = "imap.gmail.com",
+    var smtpHost: String = "smtp.gmail.com",
+    var notif: Boolean = true,
+)
+
+data class Msg(
+    val uid: Long,
+    val from: String,
+    val subject: String,
+    val date: String,
+    var seen: Boolean,
+    var starred: Boolean,
+)
+
+object Folders {
+    // label UI -> kandidat nama folder IMAP (Gmail dulu, lalu umum)
+    val map: List<Pair<String, List<String>>> = listOf(
+        "Inbox" to listOf("INBOX"),
+        "Outbox" to listOf("Outbox"),
+        "Sent" to listOf("[Gmail]/Sent Mail", "Sent", "Sent Items"),
+        "Drafts" to listOf("[Gmail]/Drafts", "Drafts"),
+        "Bin" to listOf("[Gmail]/Trash", "Trash", "Deleted Items"),
+        "Spam" to listOf("[Gmail]/Spam", "Spam", "Junk"),
+        "All Mail" to listOf("[Gmail]/All Mail", "Archive", "INBOX"),
+    )
+    fun candidates(label: String): List<String> =
+        map.firstOrNull { it.first == label }?.second ?: listOf(label)
+}
+
+/** Klien IMAP minimal (SSL 993): LOGIN, SELECT, FETCH header, STORE, COPY, EXPUNGE. */
+class ImapClient(private val acc: Account) {
+    private var reader: BufferedReader? = null
+    private var writer: OutputStreamWriter? = null
+    private var tag = 0
+
+    private fun readLine(): String = reader!!.readLine() ?: throw Exception("Koneksi IMAP putus")
+
+    private fun connect() {
+        val sock = SSLSocketFactory.getDefault().createSocket(acc.imapHost, 993)
+        sock.soTimeout = 30000
+        reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+        writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
+        readLine() // greeting
+        cmd("LOGIN ${q(acc.email)} ${q(acc.pass)}")
+    }
+
+    private fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    /** Kirim perintah, kumpulkan baris untagged (+ literal) sampai tagged selesai. */
+    private fun cmd(c: String): List<String> {
+        val t = "A${++tag}"
+        writer!!.write("$t $c\r\n"); writer!!.flush()
+        val out = mutableListOf<String>()
+        while (true) {
+            var line = readLine()
+            // literal {n} di akhir baris: baca n byte sesudahnya
+            val m = Regex("""\{(\d+)\}\s*$""").find(line)
+            if (m != null) {
+                val n = m.groupValues[1].toInt()
+                val buf = CharArray(n)
+                var got = 0
+                while (got < n) {
+                    val r = reader!!.read(buf, got, n - got)
+                    if (r < 0) break
+                    got += r
+                }
+                line = line + "\n" + String(buf, 0, got)
+                // sisa baris penutup sesudah literal
+                val rest = readLine()
+                line = line + "\n" + rest
+            }
+            if (line.startsWith("$t ")) {
+                if (!line.startsWith("$t OK")) throw Exception(line.removePrefix("$t ").take(160))
+                break
+            }
+            out.add(line)
+        }
+        return out
+    }
+
+    private fun selectFirst(label: String): Pair<String, Int> {
+        var lastErr: Exception? = null
+        for (name in Folders.candidates(label)) {
+            try {
+                val lines = cmd("SELECT ${q(name)}")
+                val exists = lines.firstNotNullOfOrNull {
+                    Regex("""\* (\d+) EXISTS""").find(it)?.groupValues?.get(1)?.toIntOrNull()
+                } ?: 0
+                return name to exists
+            } catch (e: Exception) { lastErr = e }
+        }
+        throw lastErr ?: Exception("Folder $label tidak ada")
+    }
+
+    fun fetch(label: String, limit: Int = 50): List<Msg> {
+        connect()
+        try {
+            val (_, exists) = selectFirst(label)
+            if (exists == 0) return emptyList()
+            val from = maxOf(1, exists - limit + 1)
+            val lines = cmd(
+                "FETCH $from:$exists (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"
+            )
+            val msgs = lines.filter { it.contains(" FETCH ") }.mapNotNull { parseMsg(it) }
+            return msgs.sortedByDescending { it.uid }
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    private fun parseMsg(line: String): Msg? {
+        val uid = Regex("""UID (\d+)""").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+        val flags = Regex("""FLAGS \(([^)]*)\)""").find(line)?.groupValues?.get(1) ?: ""
+        fun header(name: String): String {
+            val m = Regex("""(?im)^$name:\s*(.*(?:\r?\n[ \t].*)*)""").find(line) ?: return ""
+            return decodeMime(m.groupValues[1].replace(Regex("""\r?\n[ \t]"""), " ").trim())
+        }
+        return Msg(
+            uid = uid,
+            from = header("From").ifBlank { "(tanpa pengirim)" },
+            subject = header("Subject").ifBlank { "(tanpa subjek)" },
+            date = shortDate(header("Date")),
+            seen = flags.contains("\\Seen"),
+            starred = flags.contains("\\Flagged"),
+        )
+    }
+
+    /** Aksi UID di folder label. action: seen/unseen/star/unstar/archive/delete/spam */
+    fun action(label: String, uids: List<Long>, action: String) {
+        if (uids.isEmpty()) return
+        connect()
+        try {
+            selectFirst(label)
+            val set = uids.joinToString(",")
+            when (action) {
+                "seen" -> cmd("UID STORE $set +FLAGS (\\Seen)")
+                "unseen" -> cmd("UID STORE $set -FLAGS (\\Seen)")
+                "star" -> cmd("UID STORE $set +FLAGS (\\Flagged)")
+                "unstar" -> cmd("UID STORE $set -FLAGS (\\Flagged)")
+                "archive", "delete", "spam" -> {
+                    val destLabel = when (action) {
+                        "archive" -> "All Mail"; "delete" -> "Bin"; else -> "Spam"
+                    }
+                    var copied = false
+                    for (dest in Folders.candidates(destLabel)) {
+                        try { cmd("UID COPY $set ${q(dest)}"); copied = true; break }
+                        catch (_: Exception) { }
+                    }
+                    if (!copied && action != "archive") throw Exception("Folder tujuan tidak ada")
+                    cmd("UID STORE $set +FLAGS (\\Deleted)")
+                    cmd("EXPUNGE")
+                }
+            }
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    fun testLogin(): Boolean {
+        connect()
+        runCatching { cmd("LOGOUT") }
+        return true
+    }
+}
+
+fun decodeMime(s: String): String {
+    // =?charset?B?...?= / =?charset?Q?...?=
+    return Regex("""=\?([^?]+)\?([BbQq])\?([^?]*)\?=""").replace(s) { m ->
+        val (cs, enc, data) = m.destructured
+        runCatching {
+            val bytes = if (enc.equals("B", true)) Base64.decode(data, Base64.DEFAULT)
+            else {
+                val out = mutableListOf<Byte>()
+                var i = 0
+                val d = data.replace('_', ' ')
+                while (i < d.length) {
+                    if (d[i] == '=' && i + 2 < d.length) {
+                        out.add(d.substring(i + 1, i + 3).toInt(16).toByte()); i += 3
+                    } else { out.add(d[i].code.toByte()); i++ }
+                }
+                out.toByteArray()
+            }
+            String(bytes, charset(cs))
+        }.getOrDefault(data)
+    }.replace("\"", "").trim()
+}
+
+fun shortDate(d: String): String {
+    // "Wed, 16 Dec 2026 03:00:00 +0700" -> "16 Dec 03:00"
+    val m = Regex("""(\d{1,2}) (\w{3}) \d{4} (\d{2}:\d{2})""").find(d) ?: return d.take(16)
+    return "${m.groupValues[1]} ${m.groupValues[2]} ${m.groupValues[3]}"
+}
+
+/** Kirim via SMTP SSL 465 AUTH LOGIN. */
+fun smtpSend(acc: Account, to: String, subject: String, body: String) {
+    val sock = SSLSocketFactory.getDefault().createSocket(acc.smtpHost, 465)
+    sock.soTimeout = 30000
+    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+    val writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
+    fun readResp(): String {
+        var line = reader.readLine() ?: throw Exception("SMTP putus")
+        while (line.length > 3 && line[3] == '-') line = reader.readLine() ?: break
+        return line
+    }
+    fun send(c: String, expect: String = "2"): String {
+        writer.write(c + "\r\n"); writer.flush()
+        val r = readResp()
+        if (!r.startsWith(expect)) throw Exception(r.take(160))
+        return r
+    }
+    readResp()
+    send("EHLO emai.id")
+    send("AUTH LOGIN", "3")
+    send(Base64.encodeToString(acc.email.toByteArray(), Base64.NO_WRAP), "3")
+    send(Base64.encodeToString(acc.pass.toByteArray(), Base64.NO_WRAP))
+    send("MAIL FROM:<${acc.email}>")
+    to.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        .forEach { send("RCPT TO:<$it>") }
+    send("DATA", "3")
+    val msg = buildString {
+        append("From: ${acc.name} <${acc.email}>\r\n")
+        append("To: $to\r\n")
+        append("Subject: $subject\r\n")
+        append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n")
+        append(body.replace("\n", "\r\n"))
+        append("\r\n.\r\n")
+    }
+    writer.write(msg); writer.flush()
+    val r = readResp()
+    if (!r.startsWith("2")) throw Exception(r.take(160))
+    runCatching { send("QUIT") }
+    sock.close()
+}
