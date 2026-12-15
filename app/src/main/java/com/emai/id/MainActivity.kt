@@ -68,9 +68,27 @@ val Muted = Color(0xFFA79FC4)
 val Accent0 = Color(0xFFB7A6FF)
 
 class MainActivity : FragmentActivity() {
+    val oauthCode = mutableStateOf<String?>(null)
+    val oauthError = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleOAuthIntent(intent)
         setContent { EmAiApp(this) }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: android.content.Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "com.emai.id" && uri.path == "/oauth2redirect") {
+            oauthCode.value = uri.getQueryParameter("code")
+            oauthError.value = uri.getQueryParameter("error")
+        }
     }
 }
 
@@ -83,7 +101,7 @@ fun vibrate(ctx: Context) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun EmAiApp(activity: FragmentActivity) {
+fun EmAiApp(activity: MainActivity) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var dynamic by remember { mutableStateOf(Store.setting(ctx, "dynamic", true)) }
@@ -135,6 +153,36 @@ fun EmAiApp(activity: FragmentActivity) {
     }
     LaunchedEffect(active?.id, folder, locked) { if (!locked) refresh() }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
+    LaunchedEffect(activity.oauthCode.value, activity.oauthError.value) {
+        val code = activity.oauthCode.value
+        val oerr = activity.oauthError.value
+        if (oerr != null) {
+            toast = "Login Google dibatalkan/gagal: $oerr"
+            activity.oauthError.value = null
+        } else if (code != null) {
+            activity.oauthCode.value = null
+            try {
+                val acc = withContext(Dispatchers.IO) {
+                    val (email, refresh, _) = GoogleOAuth.exchange(ctx, code)
+                    val a = Account(
+                        id = System.currentTimeMillis().toString(),
+                        name = email.substringBefore("@"), email = email, pass = "",
+                        refreshToken = refresh,
+                    )
+                    ImapClient(a).testLogin()
+                    a
+                }
+                accounts = (accounts.filter { it.email != acc.email } + acc).toMutableList()
+                Store.saveAccounts(ctx, accounts)
+                activeId = acc.id; Store.setActiveId(ctx, acc.id)
+                addOpen = false; sheetOpen = false; drawerOpen = false
+                toast = "Akun Google tersambung"
+                refresh()
+            } catch (e: Exception) {
+                toast = "Login Google gagal: ${e.message}"
+            }
+        }
+    }
 
     fun imapAction(uids: List<Long>, action: String, after: () -> Unit = {}) {
         val acc = active ?: return
@@ -963,6 +1011,7 @@ fun AddAccountDialog(
     var smtp by remember { mutableStateOf("smtp.gmail.com") }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Cell,
         title = { Text("Tambah akun", color = Txt) },
@@ -975,6 +1024,26 @@ fun AddAccountDialog(
                 OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                if (email.endsWith("@gmail.com", true) || email.endsWith("@googlemail.com", true)) {
+                    Text("Konfigurasi ditemukan: Gmail", color = accent, fontSize = 13.sp)
+                    Button(
+                        onClick = {
+                            if (!OAuthConfig.configured) {
+                                err = "Login Google belum aktif: Client ID OAuth belum diisi " +
+                                    "di app (OAuthConfig.CLIENT_ID). Pakai password aplikasi " +
+                                    "di bawah sebagai cadangan."
+                            } else {
+                                err = null
+                                GoogleOAuth.start(ctx, email)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accent, contentColor = Bg
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Masuk dengan Google") }
+                    Text("atau pakai password aplikasi:", color = Muted, fontSize = 12.sp)
+                }
                 OutlinedTextField(pass, { pass = it },
                     label = { Text("Password aplikasi") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

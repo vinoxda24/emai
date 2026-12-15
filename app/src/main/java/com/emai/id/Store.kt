@@ -22,6 +22,7 @@ object Store {
                 imapHost = o.optString("imap", "imap.gmail.com"),
                 smtpHost = o.optString("smtp", "smtp.gmail.com"),
                 notif = o.optBoolean("notif", true),
+                refreshToken = o.optString("refreshToken"),
             )
         }
     }
@@ -32,7 +33,7 @@ object Store {
             arr.put(JSONObject().apply {
                 put("id", a.id); put("name", a.name); put("email", a.email)
                 put("pass", a.pass); put("imap", a.imapHost); put("smtp", a.smtpHost)
-                put("notif", a.notif)
+                put("notif", a.notif); put("refreshToken", a.refreshToken)
             })
         }
         prefs(ctx, "emai_accounts").edit().putString("list", arr.toString()).apply()
@@ -86,7 +87,7 @@ object Backup {
         val root = JSONObject()
         root.put("app", "muse-multi")
         root.put("backupVersion", 1)
-        root.put("emaiVersion", "0.1.0")
+        root.put("emaiVersion", "0.1.1")
         val prefsJson = JSONObject()
         PREF_FILES.forEach { name ->
             val entries = JSONObject()

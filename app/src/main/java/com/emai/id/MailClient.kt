@@ -14,6 +14,7 @@ data class Account(
     var imapHost: String = "imap.gmail.com",
     var smtpHost: String = "smtp.gmail.com",
     var notif: Boolean = true,
+    var refreshToken: String = "",
 )
 
 data class Msg(
@@ -56,8 +57,22 @@ class ImapClient(private val acc: Account) {
         writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
         val greet = readLine() // greeting
         if (greet.contains("BYE", true)) throw Exception("Server menolak koneksi: $greet")
-        // Password aplikasi Gmail sering ditempel dengan spasi (xxxx xxxx xxxx xxxx)
-        cmd("LOGIN ${q(acc.email.trim())} ${q(acc.pass.replace(" ", ""))}")
+        if (acc.refreshToken.isNotBlank()) {
+            // OAuth Google: AUTHENTICATE XOAUTH2, server balas "+ " bila gagal
+            val t = "A${++tag}"
+            writer!!.write("$t AUTHENTICATE XOAUTH2 ${GoogleOAuth.xoauth2(acc)}\r\n")
+            writer!!.flush()
+            var line = readLine()
+            if (line.startsWith("+")) { // challenge error base64, balas kosong
+                writer!!.write("\r\n"); writer!!.flush()
+                line = readLine()
+            }
+            if (!line.startsWith("$t OK"))
+                throw Exception(line.removePrefix("$t ").take(160))
+        } else {
+            // Password aplikasi Gmail sering ditempel dengan spasi (xxxx xxxx xxxx xxxx)
+            cmd("LOGIN ${q(acc.email.trim())} ${q(acc.pass.replace(" ", ""))}")
+        }
     }
 
     private fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
@@ -254,9 +269,13 @@ fun smtpSend(acc: Account, to: String, subject: String, body: String) {
     }
     readResp()
     send("EHLO emai.id")
-    send("AUTH LOGIN", "3")
-    send(Base64.encodeToString(acc.email.toByteArray(), Base64.NO_WRAP), "3")
-    send(Base64.encodeToString(acc.pass.replace(" ", "").toByteArray(), Base64.NO_WRAP))
+    if (acc.refreshToken.isNotBlank()) {
+        send("AUTH XOAUTH2 ${GoogleOAuth.xoauth2(acc)}")
+    } else {
+        send("AUTH LOGIN", "3")
+        send(Base64.encodeToString(acc.email.toByteArray(), Base64.NO_WRAP), "3")
+        send(Base64.encodeToString(acc.pass.replace(" ", "").toByteArray(), Base64.NO_WRAP))
+    }
     send("MAIL FROM:<${acc.email}>")
     to.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         .forEach { send("RCPT TO:<$it>") }
