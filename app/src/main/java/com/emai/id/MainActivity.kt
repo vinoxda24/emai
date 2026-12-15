@@ -716,7 +716,15 @@ fun EmAiApp(activity: FragmentActivity) {
                         addOpen = false; sheetOpen = false; drawerOpen = false
                         toast = "Akun tersambung"
                     } catch (e: Exception) {
-                        done("Login gagal: ${e.message}")
+                        val m = e.message ?: e.javaClass.simpleName
+                        done(
+                            if (m.contains("AUTHENTICATIONFAILED", true) ||
+                                m.contains("Invalid credentials", true)
+                            ) "Login gagal: email/password ditolak server. Gmail wajib " +
+                                "App Password (bukan password utama): myaccount.google.com/apppasswords. " +
+                                "Detail: $m"
+                            else "Login gagal: $m"
+                        )
                     }
                 }
             })
@@ -975,8 +983,9 @@ fun AddAccountDialog(
                     label = { Text("Server IMAP") }, singleLine = true)
                 OutlinedTextField(smtp, { smtp = it.trim() },
                     label = { Text("Server SMTP") }, singleLine = true)
-                Text("Gmail: aktifkan verifikasi 2 langkah, buat App Password, " +
-                    "pakai itu di sini (bukan password utama).",
+                Text("Gmail: aktifkan verifikasi 2 langkah, buat App Password di " +
+                    "myaccount.google.com/apppasswords, pakai itu di sini " +
+                    "(bukan password utama). Spasi di password aplikasi otomatis dibuang.",
                     color = Muted, fontSize = 12.sp)
                 if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
                 if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))

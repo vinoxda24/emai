@@ -49,12 +49,15 @@ class ImapClient(private val acc: Account) {
     private fun readLine(): String = reader!!.readLine() ?: throw Exception("Koneksi IMAP putus")
 
     private fun connect() {
-        val sock = SSLSocketFactory.getDefault().createSocket(acc.imapHost, 993)
+        val sock = SSLSocketFactory.getDefault().createSocket()
+        sock.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
         sock.soTimeout = 30000
         reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
         writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
-        readLine() // greeting
-        cmd("LOGIN ${q(acc.email)} ${q(acc.pass)}")
+        val greet = readLine() // greeting
+        if (greet.contains("BYE", true)) throw Exception("Server menolak koneksi: $greet")
+        // Password aplikasi Gmail sering ditempel dengan spasi (xxxx xxxx xxxx xxxx)
+        cmd("LOGIN ${q(acc.email.trim())} ${q(acc.pass.replace(" ", ""))}")
     }
 
     private fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
@@ -233,7 +236,8 @@ fun shortDate(d: String): String {
 
 /** Kirim via SMTP SSL 465 AUTH LOGIN. */
 fun smtpSend(acc: Account, to: String, subject: String, body: String) {
-    val sock = SSLSocketFactory.getDefault().createSocket(acc.smtpHost, 465)
+    val sock = SSLSocketFactory.getDefault().createSocket()
+    sock.connect(java.net.InetSocketAddress(acc.smtpHost, 465), 15000)
     sock.soTimeout = 30000
     val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
     val writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
@@ -252,7 +256,7 @@ fun smtpSend(acc: Account, to: String, subject: String, body: String) {
     send("EHLO emai.id")
     send("AUTH LOGIN", "3")
     send(Base64.encodeToString(acc.email.toByteArray(), Base64.NO_WRAP), "3")
-    send(Base64.encodeToString(acc.pass.toByteArray(), Base64.NO_WRAP))
+    send(Base64.encodeToString(acc.pass.replace(" ", "").toByteArray(), Base64.NO_WRAP))
     send("MAIL FROM:<${acc.email}>")
     to.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         .forEach { send("RCPT TO:<$it>") }
