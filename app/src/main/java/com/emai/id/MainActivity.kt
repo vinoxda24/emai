@@ -114,6 +114,8 @@ fun EmAiApp(activity: FragmentActivity) {
     var undoMsg by remember { mutableStateOf<Msg?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var locked by remember { mutableStateOf(Store.pin(ctx).isNotEmpty()) }
+    var reading by remember { mutableStateOf<Msg?>(null) }
+    var readingBody by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
         val acc = active ?: run { msgs = emptyList(); return }
@@ -129,7 +131,7 @@ fun EmAiApp(activity: FragmentActivity) {
             } finally { loading = false }
         }
     }
-    LaunchedEffect(active?.id, folder) { if (!locked) refresh() }
+    LaunchedEffect(active?.id, folder, locked) { if (!locked) refresh() }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
 
     fun imapAction(uids: List<Long>, action: String, after: () -> Unit = {}) {
@@ -161,6 +163,52 @@ fun EmAiApp(activity: FragmentActivity) {
         Box(Modifier.fillMaxSize().background(Bg)) {
             if (locked) {
                 LockScreen(accent, activity) { locked = false }
+            } else if (reading != null) {
+                val m = reading!!
+                Column(Modifier.fillMaxSize().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali", tint = Txt,
+                            modifier = Modifier.size(22.dp).clickable { reading = null })
+                        Text(m.subject, color = Txt, fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(m.from, color = Muted, fontSize = 13.sp)
+                    Text(m.date, color = Muted, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            compose = Triple(extractEmail(m.from), "Re: ${m.subject}",
+                                "\n\n--- ${m.from} ---\n" + (readingBody ?: ""))
+                            reading = null
+                        }, colors = ButtonDefaults.buttonColors(
+                            containerColor = accent, contentColor = Bg)) { Text("Balas") }
+                        Button(onClick = {
+                            compose = Triple("", "Fwd: ${m.subject}",
+                                "\n\n--- ${m.from} ---\n" + (readingBody ?: ""))
+                            reading = null
+                        }, colors = ButtonDefaults.buttonColors(
+                            containerColor = Cell, contentColor = Txt)) { Text("Teruskan") }
+                        Button(onClick = {
+                            msgs = msgs.filter { it.uid != m.uid }
+                            imapAction(listOf(m.uid), "archive"); reading = null
+                        }, colors = ButtonDefaults.buttonColors(
+                            containerColor = Cell, contentColor = Txt)) { Text("Arsip") }
+                        Button(onClick = {
+                            msgs = msgs.filter { it.uid != m.uid }
+                            imapAction(listOf(m.uid), "delete"); reading = null
+                        }, colors = ButtonDefaults.buttonColors(
+                            containerColor = Cell, contentColor = Color(0xFFFF8A80))) { Text("Hapus") }
+                    }
+                    HorizontalDivider(color = Panel)
+                    if (readingBody == null) {
+                        CircularProgressIndicator(color = accent)
+                    } else {
+                        Text(readingBody!!, color = Txt, fontSize = 14.sp,
+                            modifier = Modifier.verticalScroll(rememberScrollState()))
+                    }
+                }
             } else if (settingsOpen) {
                 SettingsScreen(
                     accent, dynamic, notif,
@@ -317,8 +365,17 @@ fun EmAiApp(activity: FragmentActivity) {
                                                     if (it.uid == m.uid) it.copy(seen = true) else it
                                                 }
                                                 if (!m.seen) imapAction(listOf(m.uid), "seen")
-                                                compose = Triple(extractEmail(m.from),
-                                                    "Re: ${m.subject}", "")
+                                                reading = m; readingBody = null
+                                                val acc = active
+                                                if (acc != null) scope.launch {
+                                                    readingBody = try {
+                                                        withContext(Dispatchers.IO) {
+                                                            ImapClient(acc).fetchBody(folder, m.uid)
+                                                        }
+                                                    } catch (e: Exception) {
+                                                        "Gagal memuat isi: ${e.message}"
+                                                    }
+                                                }
                                             }
                                         },
                                         onStar = {

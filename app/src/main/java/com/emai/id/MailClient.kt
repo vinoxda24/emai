@@ -165,6 +165,37 @@ class ImapClient(private val acc: Account) {
         } finally { runCatching { cmd("LOGOUT") } }
     }
 
+    fun fetchBody(label: String, uid: Long): String {
+        connect()
+        try {
+            selectFirst(label)
+            val lines = cmd("UID FETCH $uid (BODY.PEEK[TEXT])")
+            val raw = lines.joinToString("\n")
+            val start = raw.indexOf("\n", raw.indexOf("{")) 
+            var body = if (start >= 0) raw.substring(start + 1) else raw
+            body = body.substringBeforeLast(")\n").trim()
+            // multipart: ambil bagian text/plain pertama
+            if (body.contains("Content-Type: text/plain", true)) {
+                val idx = body.indexOf("Content-Type: text/plain", ignoreCase = true)
+                val rest = body.substring(idx)
+                val blank = rest.indexOf("\n\n").takeIf { it >= 0 }
+                    ?: rest.indexOf("\r\n\r\n")
+                if (blank >= 0) {
+                    var part = rest.substring(blank).trim()
+                    part = part.substringBefore("\n--").trim()
+                    if (rest.contains("base64", true)) {
+                        part = runCatching {
+                            String(Base64.decode(part.replace(Regex("\\s"), ""),
+                                Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault(part)
+                    }
+                    return part.take(20000)
+                }
+            }
+            return body.take(20000)
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
     fun testLogin(): Boolean {
         connect()
         runCatching { cmd("LOGOUT") }
