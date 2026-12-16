@@ -391,16 +391,69 @@ class MailWatchService : Service() {
         "${it.id}:${it.email}:${it.refreshToken.hashCode()}:${it.pass.hashCode()}"
     }
 
+    // Batasan Bos: jangan semua akun realtime aktif bersamaan biar
+    // OTP ngga tenggelam. Maks 4 akun bersamaan: akun aktif selalu
+    // penuh (IDLE + poll 20 dtk), 3 slot lain bergiliran antar akun
+    // sisanya (IDLE rotasi 5 menit, polling rotasi tiap siklus).
+    // Akun non-aktif hanya membunyikan OTP, email biasa diam.
+    private val maxRealtime = 4
+    @Volatile private var lastAccountSig = ""
+    @Volatile private var idleOffset = 0
+    @Volatile private var idleRotateAt = 0L
+    @Volatile private var pollOffset = 0
+
+    private fun activeEmail(): String {
+        val id = Store.activeId(this)
+        return Store.loadAccounts(this).firstOrNull { it.id == id }
+            ?.email?.trim()?.lowercase() ?: ""
+    }
+
+    private fun isActive(acc: Account): Boolean =
+        acc.email.trim().lowercase() == activeEmail()
+
+    /** Akun aktif di depan, sisanya urutan daftar. */
+    private fun prioritized(list: List<Account>): List<Account> {
+        val active = activeEmail()
+        return list.sortedByDescending {
+            it.email.trim().lowercase() == active
+        }
+    }
+
+    /** Pilihan realtime bersamaan: aktif + (max-1) giliran. */
+    private fun realtimeSelection(
+        list: List<Account>, offset: Int): List<Account> {
+        val ordered = prioritized(list)
+        if (ordered.size <= maxRealtime) return ordered
+        val head = ordered.take(1)
+        val rest = ordered.drop(1)
+        val slots = maxRealtime - 1
+        val start = ((offset % rest.size) + rest.size) % rest.size
+        val picked = (0 until slots).map { rest[(start + it) % rest.size] }
+        return head + picked
+    }
+
     private fun supervise() {
         while (running) {
             val list = accounts()
-            val sig = sigOf(list)
+            val accSig = sigOf(list)
+            val now = SystemClock.elapsedRealtime()
+            if (idleRotateAt == 0L) idleRotateAt = now + 5 * 60_000L
+            if (now >= idleRotateAt) {
+                idleOffset += maxRealtime - 1
+                idleRotateAt = now + 5 * 60_000L
+            }
+            val idleList = realtimeSelection(list, idleOffset)
+            val sig = accSig + "#idle:" +
+                idleList.joinToString(",") { it.id }
             if (sig != signature) {
                 signature = sig
-                // Login ulang mengubah signature: AUTH stop direset.
-                synchronized(authStopped) { authStopped.clear() }
+                if (accSig != lastAccountSig) {
+                    lastAccountSig = accSig
+                    // Login ulang mengubah akun: AUTH stop direset.
+                    synchronized(authStopped) { authStopped.clear() }
+                }
                 stopWatchers()
-                list.forEach { acc -> startWatcher(acc, sig) }
+                idleList.forEach { acc -> startWatcher(acc, sig) }
             }
             var slept = 0
             while (running && slept < 15_000) { Thread.sleep(1000); slept += 1000 }
@@ -634,9 +687,14 @@ class MailWatchService : Service() {
 
     private fun freshHandler(acc: Account):
             (List<Pair<Msg, String>>) -> Unit = { fresh ->
-        MailNotif.notifyNew(this, acc,
-            fresh.map { it.first },
-            fresh.associate { it.first.uid to it.second })
+        // Akun non-aktif: hanya OTP yang bunyi, email biasa diam
+        // biar OTP ngga tenggelam banjir notifikasi 14 akun.
+        val shown = if (isActive(acc)) fresh else fresh.filter {
+            extractOtp(it.first.subject, it.second) != null
+        }
+        if (shown.isNotEmpty()) MailNotif.notifyNew(this, acc,
+            shown.map { it.first },
+            shown.associate { it.first.uid to it.second })
     }
 
     private fun checkFresh(acc: Account, client: ImapClient) {
@@ -945,8 +1003,15 @@ class MailWatchService : Service() {
             nextPollDue = cycleStart + 20_000
             scheduleCombinedAlarm()
             if (networkUp) {
-                val list = accounts().filter {
+                val all = accounts().filter {
                     !synchronized(authStopped) { it.id in authStopped }
+                }
+                // Batasan bersamaan: aktif + 3 giliran per siklus,
+                // sisanya standby (status jujur di Pengaturan).
+                val list = realtimeSelection(all, pollOffset)
+                pollOffset += maxRealtime - 1
+                all.filter { it !in list }.forEach {
+                    updateStatus(it, "standby giliran")
                 }
                 val latch = java.util.concurrent.CountDownLatch(list.size)
                 list.forEach { acc ->
@@ -1103,6 +1168,8 @@ class MailWatchService : Service() {
                     val (msg, body) = parseGmailMessage(id, gJson)
                     val codeOtp = extractOtp(msg.subject, body)
                     val bunyikan = when {
+                        // Akun non-aktif: hanya OTP bunyi.
+                        !isActive(acc) && codeOtp == null -> false
                         // Baseline anti-banjir: diam, kecuali OTP
                         // <10 menit (OTP tes sebelum instal tetap bunyi).
                         baseline -> codeOtp != null &&
@@ -1249,7 +1316,13 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
         val ctx = applicationContext
         if (!Store.setting(ctx, "notif", true)) return Result.success()
         var anyFail = false
-        for (acc in Store.loadAccounts(ctx).filter { it.notif }) {
+        val activeId = Store.activeId(ctx)
+        val activeMail = Store.loadAccounts(ctx)
+            .firstOrNull { it.id == activeId }?.email?.trim()?.lowercase()
+        for (acc in Store.loadAccounts(ctx).filter { it.notif }
+            .distinctBy { it.email.trim().lowercase() }) {
+            // Batasan sama: akun non-aktif hanya OTP yang bunyi.
+            val onlyOtp = acc.email.trim().lowercase() != activeMail
             try {
                 synchronized(MailNotif.checkLock(acc)) {
                     val msgs = ImapClient(acc).fetch("Inbox")
@@ -1295,7 +1368,12 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
                         val otpOnly = otpWithBodies(newer.filter {
                             it !in fresh && otpCtx.containsMatchIn(it.subject)
                         })
-                        val all = fresh + otpOnly.map { it.first }
+                        val all = (fresh + otpOnly.map { it.first })
+                            .filter { m ->
+                                !onlyOtp ||
+                                    extractOtp(m.subject) != null ||
+                                    otpOnly.any { it.first.uid == m.uid }
+                            }
                         if (all.isNotEmpty()) {
                             val bodies = (fresh.take(5)
                                 .filter { extractOtp(it.subject) == null }
