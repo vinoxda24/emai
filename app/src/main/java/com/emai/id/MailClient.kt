@@ -346,7 +346,7 @@ class ImapClient(private val acc: Account) {
     }
 
     private fun decodeTransfer(part: String, headers: String): String {
-        val charset = Regex("charset="?([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+        val charset = Regex("""charset="?([A-Za-z0-9._-]+)""", RegexOption.IGNORE_CASE)
             .find(headers)?.groupValues?.get(1)
             ?.let { runCatching { charset(it) }.getOrNull() } ?: Charsets.UTF_8
         return when {
