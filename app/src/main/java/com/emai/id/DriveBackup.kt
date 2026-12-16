@@ -126,7 +126,43 @@ object AutoBackup {
 
     fun localText(ctx: Context): String? {
         val f = File(ctx.filesDir, FILE)
-        return if (f.exists()) f.readText() else null
+        if (f.exists()) runCatching { return f.readText() }
+        // Habis hapus data app, salinan filesDir hilang tapi file di
+        // Download/EmAi tetap ada — baca dari sana lewat MediaStore.
+        if (Build.VERSION.SDK_INT >= 29) {
+            val text = runCatching {
+                val rel = Environment.DIRECTORY_DOWNLOADS + "/EmAi/"
+                ctx.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID,
+                        MediaStore.Downloads.RELATIVE_PATH),
+                    "${MediaStore.Downloads.DISPLAY_NAME}=?",
+                    arrayOf(FILE),
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    var fallbackId: Long? = null
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        if (fallbackId == null) fallbackId = id
+                        if (c.getString(1) == rel) { fallbackId = id; break }
+                    }
+                    fallbackId?.let { id ->
+                        val uri = Uri.withAppendedPath(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                        ctx.contentResolver.openInputStream(uri)?.use {
+                            it.readBytes().toString(Charsets.UTF_8)
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (!text.isNullOrBlank()) return text
+        }
+        @Suppress("DEPRECATION")
+        val pub = File(
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS), "EmAi/$FILE")
+        return runCatching { if (pub.exists()) pub.readText() else null }
+            .getOrNull()
     }
 
     fun restoreLocal(ctx: Context, accountIds: Set<String>? = null): Boolean {

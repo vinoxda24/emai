@@ -275,10 +275,10 @@ fun EmAiApp(activity: MainActivity) {
                     ImapClient(acc).fetch(targetFolder, limit)
                 }.newestFirst()
                 // Jangan timpa tampilan bila akun/folder sudah berganti
-                if (activeId == acc.id && folder == targetFolder) msgs = fresh
+                if (Store.activeId(ctx) == acc.id && folder == targetFolder) msgs = fresh
                 Store.cacheMsgs(ctx, acc.id, targetFolder, fresh)
             } catch (e: Exception) {
-                if (activeId == acc.id && folder == targetFolder)
+                if (Store.activeId(ctx) == acc.id && folder == targetFolder)
                     error = e.message ?: "Gagal memuat"
             } finally { loading = false }
         }
@@ -503,8 +503,9 @@ fun EmAiApp(activity: MainActivity) {
                     onBackupNow = { pickBackupMode = "now" },
                     onRestoreLocal = {
                         val text = AutoBackup.localText(ctx)
-                        if (text != null) pickRestoreText = text
-                        else toast = "Belum ada backup lokal"
+                        if (text != null && Backup.accountsIn(text).isNotEmpty())
+                            pickRestoreText = text
+                        else toast = "Belum ada backup lokal di Download/EmAi"
                     },
                     onRestoreDrive = {
                         val hasDrive = accounts.any {
@@ -1160,7 +1161,15 @@ fun EmAiApp(activity: MainActivity) {
                     activeId = Store.activeId(ctx)
                     dynamic = Store.setting(ctx, "dynamic", true)
                     notif = Store.setting(ctx, "notif", true)
-                    toast = "Restore berhasil, langsung masuk"; refresh()
+                    // Langsung buka inbox akun hasil restore + sinkron.
+                    // refresh() tanpa target memakai akun lama (stale),
+                    // jadi target disebut eksplisit.
+                    settingsOpen = false; drawerOpen = false; sheetOpen = false
+                    folder = "Inbox"; reading = null; search = ""
+                    val restored = accounts.firstOrNull { it.id == activeId }
+                        ?: accounts.firstOrNull()
+                    toast = "Restore berhasil, langsung masuk"
+                    if (restored != null) refresh(restored, "Inbox", limit = 10)
                 } else toast = "Restore gagal"
             })
     }

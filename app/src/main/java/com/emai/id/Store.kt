@@ -220,8 +220,9 @@ object Backup {
             }
             editor.apply()
         }
-        if (merged.isNotEmpty() && merged.none { it.id == Store.activeId(ctx) })
-            Store.setActiveId(ctx, merged.first().id)
+        // Akun hasil restore langsung jadi aktif biar inbox-nya kebuka
+        val restored = merged.firstOrNull { it.id in ids } ?: merged.firstOrNull()
+        if (restored != null) Store.setActiveId(ctx, restored.id)
         return true
     }
 }
