@@ -1046,12 +1046,13 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     // Lebar panel presisi naik mulus ikut kolom, teks gede
-                    // nama utuh ngga kepotong: lebar 2=240, 3=264, 4=320,
-                    // 5=388, 6=444dp; teks 15/14/13/12.5/12sp. Lebar
+                    // nama utuh ngga kepotong: lebar 2=240, 3=272, 4=340,
+                    // 5=396, 6=444dp; teks 15/14/13/12.5/11.5sp, pil pas
+                    // nama (padding 4dp) muat di sel. Lebar
                     // dibatasi lebar layar - 20dp biar ngga keluar layar.
                     val panelW = minOf(
                         when (accCols) {
-                            2 -> 240; 3 -> 264; 4 -> 320; 5 -> 388; else -> 444
+                            2 -> 240; 3 -> 272; 4 -> 340; 5 -> 396; else -> 444
                         },
                         LocalConfiguration.current.screenWidthDp - 20
                     )
@@ -1076,8 +1077,6 @@ fun EmAiApp(activity: MainActivity) {
                                         val on = acc.id == active?.id
                                         Column(
                                             Modifier.weight(1f)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (on) accent else Color.Transparent)
                                                 .combinedClickable(
                                                     onClick = {
                                                         activeId = acc.id
@@ -1085,28 +1084,41 @@ fun EmAiApp(activity: MainActivity) {
                                                         // list tak nutup, bg pindah
                                                     },
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                                ).padding(horizontal = 2.dp, vertical = 3.dp)
+                                                )
                                         ) {
-                                            // List akun nama doang bersih, tanpa badge.
-                                            // Badge cuma di panel akun bawah akun aktif.
-                                            Text(acc.name,
-                                                // Teks gede presisi per kolom
-                                                fontSize = when (accCols) {
-                                                    2 -> 15.sp; 3 -> 14.sp; 4 -> 13.sp
-                                                    5 -> 12.5.sp; else -> 12.sp
-                                                },
-                                                lineHeight = when (accCols) {
-                                                    2 -> 19.sp; 3 -> 18.sp; 4 -> 17.sp
-                                                    5 -> 16.sp; else -> 15.sp
-                                                },
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (on) Bg else Txt,
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            // Pil background terpilih presisi pas nama,
+                                            // ngga kepanjangan kosong selebar sel.
+                                            // Panel 6 kolom agak tinggi: padding
+                                            // vertikal pil lebih lega.
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(99.dp))
+                                                    .background(if (on) accent else Color.Transparent)
+                                                    .padding(
+                                                        horizontal = 4.dp,
+                                                        vertical = if (accCols >= 6) 5.dp else 4.dp
+                                                    )
+                                            ) {
+                                                // List akun nama doang bersih, tanpa badge.
+                                                // Badge cuma di panel akun bawah akun aktif.
+                                                Text(acc.name,
+                                                    // Teks gede presisi per kolom
+                                                    fontSize = when (accCols) {
+                                                        2 -> 15.sp; 3 -> 14.sp; 4 -> 13.sp
+                                                        5 -> 12.5.sp; else -> 11.5.sp
+                                                    },
+                                                    lineHeight = when (accCols) {
+                                                        2 -> 19.sp; 3 -> 18.sp; 4 -> 17.sp
+                                                        5 -> 16.sp; else -> 15.sp
+                                                    },
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (on) Bg else Txt,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
                                     repeat(accCols - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(if (accCols >= 6) 6.dp else 4.dp))
                             }
                             if (accounts.isEmpty())
                                 Text("Belum ada akun", color = Muted, fontSize = 12.sp)
