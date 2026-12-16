@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "342774169091",
+    "project_id": "email-87ad3",
+    "storage_bucket": "email-87ad3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:342774169091:android:21d1ed0d6d671630595836",
+        "android_client_info": {
+          "package_name": "com.emai.id"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCpsRkfz7c2ZVUlJ_6iFMxvrNm-atbvSoM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
