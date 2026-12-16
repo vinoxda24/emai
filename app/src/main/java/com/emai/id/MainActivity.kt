@@ -238,6 +238,7 @@ fun EmAiApp(activity: MainActivity) {
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     var realtime by remember { mutableStateOf(Store.setting(ctx, "realtime", true)) }
     var bubble by remember { mutableStateOf(Store.setting(ctx, "bubble", false)) }
+    var bubbleCustom by remember { mutableStateOf(OtpBubble.hasCustomImage(ctx)) }
     // Indikator realtime: 0 abu (mati), 1 merah (putus/nyambung), 2 hijau (aktif)
     var rtState by remember { mutableStateOf(0) }
     LaunchedEffect(notif, realtime) {
@@ -280,6 +281,17 @@ fun EmAiApp(activity: MainActivity) {
     var checked by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var undoMsg by remember { mutableStateOf<Msg?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    // Pilih PNG bubble dari galeri/file, simpan internal apa adanya
+    val bubbleImgLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            if (OtpBubble.setCustomImage(ctx, uri)) {
+                bubbleCustom = true
+                toast = "Gambar bubble diganti"
+                OtpBubble.show(ctx, "123456", force = true)
+            } else toast = "Gambar tidak valid"
+        }
+    }
     var reading by remember { mutableStateOf<Msg?>(null) }
     var readingBody by remember { mutableStateOf<String?>(null) }
     var readingAtt by remember { mutableStateOf<List<Attachment>>(emptyList()) }
@@ -603,6 +615,16 @@ fun EmAiApp(activity: MainActivity) {
                         if (!it) OtpBubble.hide(ctx)
                     },
                     rtState = rtState,
+                    bubbleCustom = bubbleCustom,
+                    onPickBubbleImage = {
+                        bubbleImgLauncher.launch(arrayOf("image/png", "image/*"))
+                    },
+                    onResetBubbleImage = {
+                        OtpBubble.clearCustomImage(ctx)
+                        bubbleCustom = false
+                        toast = "Gambar bubble balik mail"
+                        OtpBubble.show(ctx, "123456", force = true)
+                    },
                     onTestBubble = {
                         if (android.os.Build.VERSION.SDK_INT >= 23 &&
                             !android.provider.Settings.canDrawOverlays(ctx)) {
@@ -1460,6 +1482,8 @@ fun SettingsScreen(
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
     onRealtime: (Boolean) -> Unit = {}, onBubble: (Boolean) -> Unit = {},
     rtState: Int = 0, onTestBubble: () -> Unit = {},
+    bubbleCustom: Boolean = false,
+    onPickBubbleImage: () -> Unit = {}, onResetBubbleImage: () -> Unit = {},
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1540,6 +1564,29 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
+                // Gambar bubble: PNG pilihan Bos apa adanya transparan,
+                // default gambar mail
+                Row(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)
+                    .fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(FieldShape)
+                        .background(Cell).clickable { onPickBubbleImage() }
+                        .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(if (bubbleCustom) "Ganti gambar bubble (PNG)"
+                            else "Pilih gambar bubble (PNG)",
+                            color = accent, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    if (bubbleCustom) {
+                        Box(Modifier.heightIn(min = 44.dp).clip(FieldShape)
+                            .background(Cell).clickable { onResetBubbleImage() }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text("Reset", color = Txt, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 // Status realtime + tombol tes bubble buat buktiin overlay jalan.
                 // Tick 1 detik: jam cek terakhir harus kelihatan bergerak,
                 // rtState yang tetap 2 tidak memicu recompose sendiri.

@@ -1513,6 +1513,61 @@ object OtpBubble {
     private var view: android.view.View? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var circleBmp: android.graphics.Bitmap? = null
+    @Volatile private var customBmp: android.graphics.Bitmap? = null
+    @Volatile private var customStamp = 0L
+
+    /** Gambar bubble pilihan Bos (PNG dari galeri/file), disimpan
+     *  internal apa adanya: transparansi dipertahankan, tidak
+     *  dipotong lingkaran. Belum pilih = gambar mail default. */
+    private fun customFile(app: Context) =
+        java.io.File(app.filesDir, "bubble.png")
+
+    fun hasCustomImage(ctx: Context): Boolean =
+        customFile(ctx.applicationContext).let { it.isFile && it.length() > 0 }
+
+    /** Salin PNG pilihan ke internal. false = bukan gambar valid. */
+    fun setCustomImage(ctx: Context, uri: android.net.Uri): Boolean {
+        val app = ctx.applicationContext
+        return runCatching {
+            val bytes = app.contentResolver.openInputStream(uri)
+                ?.use { it.readBytes() } ?: return false
+            // Validasi benar-benar gambar sebelum disimpan
+            val opts = android.graphics.BitmapFactory.Options()
+                .apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return false
+            customFile(app).writeBytes(bytes)
+            customBmp = null; customStamp = 0L
+            true
+        }.getOrDefault(false)
+    }
+
+    fun clearCustomImage(ctx: Context) {
+        runCatching { customFile(ctx.applicationContext).delete() }
+        customBmp = null; customStamp = 0L
+    }
+
+    /** Bitmap PNG custom apa adanya (transparan, tanpa potong
+     *  lingkaran), decode hemat di background + cache per file. */
+    private fun customBitmap(app: Context): android.graphics.Bitmap? {
+        val f = customFile(app)
+        if (!f.isFile || f.length() == 0L) return null
+        val stamp = f.lastModified() * 31 + f.length()
+        if (stamp == customStamp) customBmp?.let { return it }
+        val bmp = runCatching {
+            val opts = android.graphics.BitmapFactory.Options()
+                .apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= 192 &&
+                opts.outHeight / (sample * 2) >= 192) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(f.absolutePath,
+                android.graphics.BitmapFactory.Options()
+                    .apply { inSampleSize = sample })
+        }.getOrNull() ?: return null
+        customBmp = bmp; customStamp = stamp
+        return bmp
+    }
 
     /** Bitmap lingkaran 144px, decode+potong di background thread dan
      *  di-cache: dulu decode 512px + canvas di main thread tiap bubble
@@ -1561,7 +1616,8 @@ object OtpBubble {
                     .putExtra("bubbleHold", true))
         }
         Thread {
-            val circle = circleBitmap(app)
+            // PNG custom apa adanya; belum pilih = lingkaran mail
+            val circle = customBitmap(app) ?: circleBitmap(app)
             handler.post {
             runCatching {
                 // Batalkan timer hide bubble sebelumnya: timer lama yang
@@ -1576,6 +1632,8 @@ object OtpBubble {
                 // Icon dikecilin atas permintaan Bos (72 -> 48dp).
                 val img = android.widget.ImageView(app).apply {
                     if (circle != null) setImageBitmap(circle)
+                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         (48 * d).toInt(), (48 * d).toInt())
                 }
