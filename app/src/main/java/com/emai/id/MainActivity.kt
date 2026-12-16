@@ -602,6 +602,22 @@ fun EmAiApp(activity: MainActivity) {
                         }
                         if (!it) OtpBubble.hide(ctx)
                     },
+                    rtState = rtState,
+                    onTestBubble = {
+                        if (android.os.Build.VERSION.SDK_INT >= 23 &&
+                            !android.provider.Settings.canDrawOverlays(ctx)) {
+                            toast = "Izin overlay belum aktif, aktifkan dulu"
+                            runCatching {
+                                ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings
+                                        .ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:" + ctx.packageName)))
+                            }
+                        } else {
+                            OtpBubble.show(ctx, "123456", force = true)
+                            toast = "Bubble tes ditampilkan"
+                        }
+                    },
                     onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                     backupStatus = backupStatus,
@@ -1443,6 +1459,7 @@ fun SettingsScreen(
     bubble: Boolean = false,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
     onRealtime: (Boolean) -> Unit = {}, onBubble: (Boolean) -> Unit = {},
+    rtState: Int = 0, onTestBubble: () -> Unit = {},
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1523,6 +1540,25 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
+                // Status realtime + tombol tes bubble buat buktiin overlay jalan
+                Text(
+                    when (rtState) {
+                        2 -> "Realtime tersambung"
+                        1 -> "Realtime belum tersambung" +
+                            MailWatchService.lastError.let {
+                                if (it.isBlank()) "" else ": $it" }
+                        else -> "Realtime mati"
+                    },
+                    color = Muted, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp))
+                Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)
+                    .fillMaxWidth().heightIn(min = 44.dp).clip(FieldShape)
+                    .background(Cell).clickable { onTestBubble() }
+                    .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text("Tes bubble", color = accent, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

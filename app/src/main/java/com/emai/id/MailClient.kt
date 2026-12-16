@@ -213,19 +213,37 @@ class ImapClient(private val acc: Account) {
             fun checkFresh() {
                 val msgs = fetchLatest(exists, 20)
                 val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
-                if (!baselined) {
-                    // Baseline saat service mulai: semua email yang sudah
-                    // ada di inbox (termasuk belum dibaca lama) dianggap
-                    // lama, TIDAK dinotifikasi. Hanya email yang datang
-                    // sesudah titik ini yang bunyi/bubble. Tanpa ini,
-                    // lastUid tersimpan yang basi bikin banjir email lama
-                    // tiap realtime dinyalakan.
+                val now = System.currentTimeMillis()
+                if (!baselined && initialLastUid == 0L) {
+                    // Baseline HANYA pertama kali ever (belum ada lastUid
+                    // tersimpan): email lama tidak dibunyikan biar ngga
+                    // banjir. Dulu baseline diulang tiap watcher restart,
+                    // jadi email OTP yang datang sebelum baseline selesai
+                    // (instal/update app, toggle realtime, reconnect)
+                    // ditelan diam-diam, notifikasi+bubble ngga muncul.
+                    // Pengecualian: OTP yang baru masuk <10 menit tetap
+                    // dibunyikan, biar tes OTP habis instal tetap keluar.
                     baselined = true
                     if (maxUid > lastUid) lastUid = maxUid
                     onBaseline(lastUid)
+                    val recentOtp = msgs.filter {
+                        extractOtp(it.subject) != null &&
+                            (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L)
+                    }
+                    if (recentOtp.isNotEmpty())
+                        onFresh(recentOtp.map { it to "" })
                     return
                 }
-                val fresh = msgs.filter { it.uid > lastUid && !it.seen }
+                baselined = true
+                // Baru = UID di atas lastUid tersimpan, seen atau belum
+                // (OTP yang sudah kebuka di Gmail tetap harus bubble).
+                // Anti-banjir: email lama >2 jam yang baru ketahuan
+                // (service lama mati) tidak dibunyikan kecuali OTP.
+                val fresh = msgs.filter {
+                    it.uid > lastUid &&
+                        (it.ts == 0L || it.ts >= now - 2 * 60 * 60 * 1000L ||
+                            extractOtp(it.subject) != null)
+                }
                 if (maxUid > lastUid) lastUid = maxUid
                 if (fresh.isNotEmpty()) {
                     // OTP prioritas: urut OTP-di-subjek dulu, terbaru dulu,

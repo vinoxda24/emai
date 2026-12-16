@@ -168,6 +168,8 @@ class MailWatchService : Service() {
         /** Buat indikator titik di header: >0 = realtime tersambung. */
         @Volatile var connectedAccounts = 0
         @Volatile var serviceRunning = false
+        /** Error watcher terakhir, ditampilkan di Pengaturan buat diagnosis. */
+        @Volatile var lastError = ""
     }
     private val connectedIds = mutableSetOf<String>()
     @Volatile private var running = false
@@ -227,7 +229,7 @@ class MailWatchService : Service() {
                         shouldRun = { running && signature == sig },
                         onState = { up ->
                         synchronized(connectedIds) {
-                            if (up) connectedIds.add(acc.id)
+                            if (up) { connectedIds.add(acc.id); lastError = "" }
                             else connectedIds.remove(acc.id)
                             connectedAccounts = connectedIds.size
                         }
@@ -236,14 +238,16 @@ class MailWatchService : Service() {
                         // menganggap email lama sebagai baru.
                         MailNotif.saveLastUid(this, acc, uid)
                     }) { fresh ->
-                        fresh.maxOfOrNull { it.first.uid }?.let {
-                            MailNotif.saveLastUid(this, acc, it) }
                         MailNotif.notifyNew(this, acc,
                             fresh.map { it.first },
                             fresh.associate { it.first.uid to it.second })
+                        fresh.maxOfOrNull { it.first.uid }?.let {
+                            MailNotif.saveLastUid(this, acc, it) }
                     }
-                } catch (_: Exception) {
-                    // jaringan/server putus: tunggu lalu sambung lagi
+                } catch (e: Exception) {
+                    // jaringan/server/token putus: catat buat Pengaturan,
+                    // tunggu lalu sambung lagi (jangan gagal senyap)
+                    lastError = e.message?.take(140) ?: e.javaClass.simpleName
                 } finally {
                     synchronized(connectedIds) {
                         connectedIds.remove(acc.id)
@@ -306,7 +310,7 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
                     // email yang benar-benar baru-baru ini (30 menit).
                     val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
                     val fresh = msgs.filter {
-                        it.uid > last && !it.seen && it.ts >= cutoff
+                        it.uid > last && it.ts >= cutoff
                     }
                     if (fresh.isNotEmpty()) {
                         val bodies = fresh.take(5)
@@ -338,8 +342,11 @@ fun extractOtp(subject: String, body: String = ""): String? {
         return it.groupValues[1]
     }
     // Subjek berisi kode 6 digit berdiri sendiri
-    if (Regex("(?i)$ctx").containsMatchIn(subject))
+    if (Regex("(?i)$ctx").containsMatchIn(subject)) {
         Regex("\\b([0-9]{6})\\b").find(subject)?.let { return it.groupValues[1] }
+        // Konteks OTP di subjek, kode 6 digit berdiri sendiri di body
+        Regex("\\b([0-9]{6})\\b").find(body)?.let { return it.groupValues[1] }
+    }
     return null
 }
 
@@ -365,38 +372,52 @@ object OtpBubble {
     private var view: android.view.View? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
-    fun show(ctx: Context, code: String) {
-        if (!Store.setting(ctx, "bubble", false)) return
+    /** force=true buat tombol Tes bubble: tampil walau saklar mati,
+     *  kegagalan dilaporkan toast, ngga gagal senyap. */
+    fun show(ctx: Context, code: String, force: Boolean = false) {
+        val app = ctx.applicationContext
+        if (!force && !Store.setting(app, "bubble", false)) return
         if (Build.VERSION.SDK_INT >= 23 &&
-            !android.provider.Settings.canDrawOverlays(ctx)) return
+            !android.provider.Settings.canDrawOverlays(app)) {
+            if (force) handler.post {
+                android.widget.Toast.makeText(app,
+                    "Izin overlay belum aktif", android.widget.Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         handler.post {
             runCatching {
-                val wm = ctx.getSystemService(Context.WINDOW_SERVICE)
+                val wm = app.getSystemService(Context.WINDOW_SERVICE)
                     as android.view.WindowManager
                 view?.let { runCatching { wm.removeView(it) } }
-                val d = ctx.resources.displayMetrics.density
+                val d = app.resources.displayMetrics.density
                 // Bubble lingkaran pakai gambar mail (icon app), kode di
                 // bawahnya, klik di mana saja = salin kode.
-                val bmp = android.graphics.BitmapFactory.decodeResource(
-                    ctx.resources, R.drawable.mail_icon)
-                val circle = android.graphics.Bitmap.createBitmap(
-                    bmp.width, bmp.height, android.graphics.Bitmap.Config.ARGB_8888)
-                android.graphics.Canvas(circle).apply {
-                    val paint = android.graphics.Paint(
-                        android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        shader = android.graphics.BitmapShader(
-                            bmp, android.graphics.Shader.TileMode.CLAMP,
-                            android.graphics.Shader.TileMode.CLAMP)
+                val bmp = runCatching {
+                    android.graphics.BitmapFactory.decodeResource(
+                        app.resources, R.drawable.mail_icon)
+                }.getOrNull()
+                val img = android.widget.ImageView(app).apply {
+                    if (bmp != null) {
+                        val circle = android.graphics.Bitmap.createBitmap(
+                            bmp.width, bmp.height,
+                            android.graphics.Bitmap.Config.ARGB_8888)
+                        android.graphics.Canvas(circle).apply {
+                            val paint = android.graphics.Paint(
+                                android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                shader = android.graphics.BitmapShader(
+                                    bmp, android.graphics.Shader.TileMode.CLAMP,
+                                    android.graphics.Shader.TileMode.CLAMP)
+                            }
+                            drawCircle(bmp.width / 2f, bmp.height / 2f,
+                                minOf(bmp.width, bmp.height) / 2f, paint)
+                        }
+                        setImageBitmap(circle)
                     }
-                    drawCircle(bmp.width / 2f, bmp.height / 2f,
-                        minOf(bmp.width, bmp.height) / 2f, paint)
-                }
-                val img = android.widget.ImageView(ctx).apply {
-                    setImageBitmap(circle)
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         (72 * d).toInt(), (72 * d).toInt())
                 }
-                val tv = android.widget.TextView(ctx).apply {
+                val tv = android.widget.TextView(app).apply {
                     text = "OTP $code\nketuk buat salin"
                     textSize = 16f
                     setTextColor(0xFF171423.toInt())
@@ -405,7 +426,7 @@ object OtpBubble {
                     setPadding((16 * d).toInt(), (8 * d).toInt(),
                         (16 * d).toInt(), (10 * d).toInt())
                 }
-                val box = android.widget.LinearLayout(ctx).apply {
+                val box = android.widget.LinearLayout(app).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     gravity = android.view.Gravity.CENTER_HORIZONTAL
                     setPadding((10 * d).toInt(), (10 * d).toInt(),
@@ -417,13 +438,13 @@ object OtpBubble {
                     elevation = 12 * d
                     addView(img); addView(tv)
                     setOnClickListener {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
                         cm.setPrimaryClip(
                             android.content.ClipData.newPlainText("OTP", code))
-                        android.widget.Toast.makeText(ctx, "Kode $code tersalin",
+                        android.widget.Toast.makeText(app, "Kode $code tersalin",
                             android.widget.Toast.LENGTH_SHORT).show()
-                        hide(ctx)
+                        hide(app)
                     }
                 }
                 val type = if (Build.VERSION.SDK_INT >= 26)
@@ -443,7 +464,14 @@ object OtpBubble {
                 }
                 wm.addView(box, lp)
                 view = box
-                handler.postDelayed({ hide(ctx) }, 30_000)
+                handler.postDelayed({ hide(app) }, 30_000)
+            }.onFailure { e ->
+                // Jangan gagal senyap: catat + toast biar ketahuan akarnya
+                MailWatchService.lastError =
+                    "Bubble gagal: " + (e.message?.take(120) ?: e.javaClass.simpleName)
+                android.widget.Toast.makeText(app,
+                    "Bubble gagal: ${e.message?.take(80)}",
+                    android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
