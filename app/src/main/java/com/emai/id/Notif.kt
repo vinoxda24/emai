@@ -75,6 +75,11 @@ object MailNotif {
                 NotificationManager.IMPORTANCE_LOW))
     }
 
+    private fun largeIcon(ctx: Context) = runCatching {
+        android.graphics.BitmapFactory.decodeResource(
+            ctx.resources, R.drawable.mail_icon)
+    }.getOrNull()
+
     fun watchNotification(ctx: Context): Notification {
         ensureChannels(ctx)
         val open = PendingIntent.getActivity(
@@ -82,6 +87,7 @@ object MailNotif {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(ctx, CHANNEL_WATCH)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setLargeIcon(largeIcon(ctx))
             .setContentTitle("EmAi memantau email")
             .setContentText("Kode OTP langsung muncul di sini")
             .setContentIntent(open)
@@ -127,6 +133,7 @@ object MailNotif {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 NotificationCompat.Builder(ctx, CHANNEL_OTP)
                     .setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setLargeIcon(largeIcon(ctx))
                     .setContentTitle("Kode OTP: $code")
                     .setContentText("${m.from} • ${acc.email}")
                     .setStyle(NotificationCompat.BigTextStyle().bigText(
@@ -137,6 +144,7 @@ object MailNotif {
             } else {
                 NotificationCompat.Builder(ctx, CHANNEL)
                     .setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setLargeIcon(largeIcon(ctx))
                     .setContentTitle(m.from.ifBlank { acc.email })
                     .setContentText(m.subject.ifBlank { "(tanpa subjek)" })
                     .setStyle(NotificationCompat.BigTextStyle().bigText(
