@@ -206,7 +206,7 @@ fun EmAiApp(activity: MainActivity) {
     var swipeTitle by remember { mutableStateOf<String?>(null) }
     var msgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
-    var syncLimit by remember { mutableStateOf(50) }
+    var syncLimit by remember { mutableStateOf(10) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
@@ -256,8 +256,8 @@ fun EmAiApp(activity: MainActivity) {
             } finally { loading = false }
         }
     }
-    // Sinkron otomatis: app dibuka, akun/folder berganti (balik ke 50 terbaru)
-    LaunchedEffect(active?.id, folder) { syncLimit = 50; refresh(limit = 50) }
+    // Sinkron otomatis: app dibuka, akun/folder berganti (balik ke 10 terbaru)
+    LaunchedEffect(active?.id, folder) { syncLimit = 10; refresh(limit = 10) }
     // Sinkron otomatis tiap app kembali ke depan (ON_RESUME)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, active?.id, folder) {
@@ -326,7 +326,7 @@ fun EmAiApp(activity: MainActivity) {
                 addOpen = false; sheetOpen = false; drawerOpen = false
                 folder = "Inbox"
                 toast = "Akun Google tersambung, sinkron…"
-                refresh(acc, "Inbox", limit = 50)
+                refresh(acc, "Inbox", limit = 10)
             } catch (e: Exception) {
                 toast = "Login Google gagal: ${e.message}"
             } finally {
@@ -565,7 +565,7 @@ fun EmAiApp(activity: MainActivity) {
                     }
                     val pullState = rememberPullToRefreshState()
                     PullToRefreshBox(
-                        isRefreshing = loading, onRefresh = { syncLimit = 50; refresh(limit = 50) },
+                        isRefreshing = loading, onRefresh = { syncLimit = 10; refresh(limit = 10) },
                         state = pullState, modifier = Modifier.weight(1f),
                         indicator = {
                             PullToRefreshDefaults.Indicator(
@@ -618,7 +618,7 @@ fun EmAiApp(activity: MainActivity) {
                                         if (last != null && shown.isNotEmpty() &&
                                             last >= shown.size - 5 && shown.size >= syncLimit &&
                                             !loading && search.isBlank()) {
-                                            syncLimit += 50
+                                            syncLimit += 10
                                             refresh(limit = syncLimit, keepShown = true)
                                         }
                                     }
@@ -688,7 +688,7 @@ fun EmAiApp(activity: MainActivity) {
                                     )
                                     HorizontalDivider(color = Panel, thickness = 1.dp)
                                 }
-                                if (loading && shown.size >= 50) item {
+                                if (loading && shown.size >= 10) item {
                                     Row(Modifier.fillMaxWidth().padding(16.dp),
                                         horizontalArrangement = Arrangement.Center) {
                                         CircularProgressIndicator(color = accent,
@@ -1149,7 +1149,7 @@ fun MsgRow(
                 }
             }
             .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1172,18 +1172,18 @@ fun MsgRow(
             Row {
                 Text(
                     m.from.substringBefore("<").trim().ifBlank { m.from },
-                    color = if (m.seen) Muted else Txt, fontSize = 13.sp,
-                    fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Bold,
+                    color = if (m.seen) Muted else Txt, fontSize = 12.5.sp,
+                    fontWeight = if (m.seen) FontWeight.Normal else FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(m.date, color = Muted, fontSize = 11.sp)
             }
             Text(
-                m.subject, color = if (m.seen) Muted else Txt, fontSize = 13.sp,
-                fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Bold,
+                m.subject, color = if (m.seen) Muted else Txt, fontSize = 12.sp,
+                fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp)
+                modifier = Modifier.padding(top = 1.dp)
             )
             extractOtp(m.subject)?.let { code ->
                 Text("Salin kode $code", color = Bg, fontSize = 11.sp,

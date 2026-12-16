@@ -128,7 +128,7 @@ class ImapClient(private val acc: Account) {
         throw lastErr ?: Exception("Folder $label tidak ada")
     }
 
-    fun fetch(label: String, limit: Int = 50): List<Msg> {
+    fun fetch(label: String, limit: Int = 10): List<Msg> {
         connect()
         try {
             val (_, exists) = selectFirst(label)
