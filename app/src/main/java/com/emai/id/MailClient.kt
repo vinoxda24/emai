@@ -201,8 +201,8 @@ class ImapClient(private val acc: Account) {
     fun watchInbox(
         initialLastUid: Long,
         shouldRun: () -> Boolean,
-        onFresh: (List<Pair<Msg, String>>) -> Unit,
         onState: (Boolean) -> Unit = {},
+        onFresh: (List<Pair<Msg, String>>) -> Unit,
     ) {
         connect()
         try {
