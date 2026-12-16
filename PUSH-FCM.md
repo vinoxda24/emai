@@ -39,3 +39,16 @@ app jalan polling lokal seperti sebelumnya (tidak crash).
 
 Sesudah 1-4: email masuk -> Gmail watch -> Pub/Sub -> Worker ->
 FCM wake -> EmAil poll -> bubble OTP, tanpa app dibuka.
+
+## Status 2026-12-16 malam
+- google-services.json terpasang v0.1.39, Firebase aktif.
+- Worker `emai-push` live: https://emai-push.vinoxda-24.workers.dev
+  secret FCM_SA + REGISTER_KEY, KV EMAI_PUSH simpan token HP,
+  cron tiap menit kirim wake FCM HIGH collapse_key, endpoint
+  POST /register (app v0.1.40), POST /pubsub?key=... siap buat
+  Pub/Sub Gmail watch, POST /wake manual.
+- Belum: Pub/Sub topic di project email-87ad3 + IAM publish
+  gmail-api-push@system.gserviceaccount.com + subscription push
+  ke /pubsub + app panggil users.watch per akun. Butuh login
+  Google Cloud ferrdoid (browser). Cron semenit jadi pemicu
+  sementara: OTP maks telat ~60 detik + poll.

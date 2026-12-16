@@ -44,6 +44,30 @@ object PushWake {
     fun saveToken(ctx: Context, token: String) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString("fcm_token", token).apply()
+        register(ctx, token)
+    }
+
+    /** Daftarkan token FCM ke Worker wake Bos (emai-push).
+     *  Worker cuma kirim data kosong {wake:"1"} tiap menit /
+     *  Pub/Sub Gmail; email tidak lewat server. */
+    fun register(ctx: Context, token: String) {
+        if (token.isBlank()) return
+        Thread {
+            runCatching {
+                val c = java.net.URL("https://emai-push.vinoxda-24.workers.dev/register")
+                    .openConnection() as java.net.HttpURLConnection
+                c.requestMethod = "POST"
+                c.setRequestProperty("x-key", "d80396c803c255015ee8fd7289b8c7d8")
+                c.setRequestProperty("content-type", "application/json")
+                c.doOutput = true
+                c.outputStream.use { it.write(("{" + "\"token\":\"" + token + "\"}").toByteArray()) }
+                if (c.responseCode in 200..299) {
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().putBoolean("registered", true).apply()
+                }
+                c.disconnect()
+            }
+        }.start()
     }
 
     /** Minta token FCM (kalau Firebase aktif) buat didaftarkan ke
@@ -62,7 +86,7 @@ object PushWake {
         !firebaseReady(ctx) ->
             "Push FCM: belum aktif (butuh Firebase Bos)"
         token(ctx).isBlank() -> "Push FCM: menyiapkan token…"
-        else -> "Push FCM: aktif, token siap didaftarkan"
+        else -> "Push FCM: aktif, wake tiap menit"
     }
 
     /** Bangunkan pemantau + poll sekarang. Dipakai FCM data
