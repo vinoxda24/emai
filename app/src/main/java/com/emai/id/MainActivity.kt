@@ -766,12 +766,17 @@ fun EmAiApp(activity: MainActivity) {
                                                 tint = if (on) Bg else Txt,
                                                 modifier = Modifier.size(30.dp))
                                             if (badge != null) {
-                                                Text(badge, color = accent, fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.align(Alignment.TopEnd)
-                                                        .clip(RoundedCornerShape(99.dp))
-                                                        .background(Bg)
-                                                        .padding(horizontal = 6.dp, vertical = 1.dp))
+                                                // Badge lingkaran sempurna, bukan oval
+                                                Box(
+                                                    Modifier.align(Alignment.TopEnd)
+                                                        .size(if (badge.length > 2) 26.dp else 22.dp)
+                                                        .clip(CircleShape).background(Bg)
+                                                        .border(1.dp, accent, CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(badge, color = accent, fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
                                             }
                                           }
                                         }
@@ -848,13 +853,20 @@ fun EmAiApp(activity: MainActivity) {
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false))
                                                 val unread = unreadMap[acc.id] ?: 0
-                                                if (unread > 0) Text(
-                                                    if (unread > 99) "99+" else unread.toString(),
-                                                    color = if (on) accent else Bg, fontSize = 8.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.clip(CircleShape)
+                                                if (unread > 0) Box(
+                                                    Modifier.size(if (unread > 99) 22.dp else 18.dp)
+                                                        .clip(CircleShape)
                                                         .background(if (on) Bg else accent)
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp))
+                                                        .border(1.dp,
+                                                            if (on) accent else Bg, CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        if (unread > 99) "99+" else unread.toString(),
+                                                        color = if (on) accent else Bg,
+                                                        fontSize = 7.5.sp,
+                                                        fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
                                             }
                                             Text(acc.email, fontSize = 8.5.sp,
                                                 color = if (on) Color(0xFF3D3660) else Muted,
