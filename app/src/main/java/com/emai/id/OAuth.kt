@@ -18,14 +18,18 @@ import java.security.SecureRandom
  * 1. Buat project, aktifkan Gmail API.
  * 2. OAuth consent screen: External, tambah scope https://mail.google.com/
  *    (scope restricted: selama belum verifikasi Google, tambahkan email Bos
- *    sebagai Test user, maks 100).
+ *    sebagai Test user, maks 100). WAJIB Publish app (In production):
+ *    status Testing bikin refresh token mati 7 hari, sesi backup ikut mati.
  * 3. Credentials > Create OAuth client ID > Android:
  *    package com.emai.id + SHA-1 cert signing (lihat laporan build).
+ *    WAJIB aktifkan Custom URI scheme di Advanced Settings client itu
+ *    (default mati untuk Android baru; tanpa ini redirect
+ *    com.emai.id:/oauth2redirect ditolak Google).
  * 4. Tempel Client ID hasilnya ke CLIENT_ID di bawah, build ulang.
  * Client ID Android tidak pakai client secret (PKCE).
  */
 object OAuthConfig {
-    const val CLIENT_ID = "" // <-- isi Client ID OAuth Android dari Google Cloud
+    const val CLIENT_ID = "756923385864-qotjqanmgd2rt18lobijos0fdmbtlbnv.apps.googleusercontent.com" // <-- isi Client ID OAuth Android dari Google Cloud
     const val REDIRECT = "com.emai.id:/oauth2redirect"
     const val SCOPE = "https://mail.google.com/ openid email"
     val configured get() = CLIENT_ID.isNotBlank()
