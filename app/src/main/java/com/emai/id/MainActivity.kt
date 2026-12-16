@@ -790,15 +790,16 @@ fun EmAiApp(activity: MainActivity) {
                             Modifier.width(240.dp).clip(FieldShape)
                                 .background(Panel)
                                 .clickable { sheetOpen = true }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(active?.name ?: "Belum ada akun", color = Txt,
-                                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp, lineHeight = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(active?.email ?: "Klik buat tambah akun", color = Muted,
-                                    fontSize = 12.sp, maxLines = 1,
+                                    fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
                             }
                             Icon(Icons.Filled.KeyboardArrowUp, "List akun", tint = accent,
@@ -843,11 +844,11 @@ fun EmAiApp(activity: MainActivity) {
                                                         // list tak nutup, bg pindah
                                                     },
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                                ).padding(horizontal = 6.dp, vertical = 5.dp)
+                                                ).padding(horizontal = 6.dp, vertical = 4.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(acc.name, fontSize = 10.sp,
+                                                Text(acc.name, fontSize = 10.sp, lineHeight = 12.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = if (on) Bg else Txt,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -868,7 +869,7 @@ fun EmAiApp(activity: MainActivity) {
                                                         fontWeight = FontWeight.Bold, maxLines = 1)
                                                 }
                                             }
-                                            Text(acc.email, fontSize = 8.5.sp,
+                                            Text(acc.email, fontSize = 8.5.sp, lineHeight = 10.sp,
                                                 color = if (on) Color(0xFF3D3660) else Muted,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
