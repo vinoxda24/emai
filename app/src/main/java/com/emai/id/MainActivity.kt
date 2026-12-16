@@ -239,14 +239,14 @@ fun EmAiApp(activity: MainActivity) {
                 limit: Int = syncLimit, keepShown: Boolean = false) {
         val acc = target ?: run { msgs = emptyList(); return }
         if (!keepShown) msgs = Store.cachedMsgs(ctx, acc.id, targetFolder)
-            .sortedByDescending { it.uid }.take(limit)
+            .newestFirst().take(limit)
         loading = true; error = null
         scope.launch {
             try {
                 // Batas sinkron: hanya email terbaru (limit terakhir), terbaru di atas
                 val fresh = withContext(Dispatchers.IO) {
                     ImapClient(acc).fetch(targetFolder, limit)
-                }.sortedByDescending { it.uid }
+                }.newestFirst()
                 // Jangan timpa tampilan bila akun/folder sudah berganti
                 if (activeId == acc.id && folder == targetFolder) msgs = fresh
                 Store.cacheMsgs(ctx, acc.id, targetFolder, fresh)
@@ -578,7 +578,7 @@ fun EmAiApp(activity: MainActivity) {
                             ?: msgs.filter {
                                 it.from.contains(search, true) ||
                                     it.subject.contains(search, true)
-                            }).sortedByDescending { it.uid }
+                            }).newestFirst()
                         if (active == null) {
                             Column(
                                 Modifier.fillMaxSize().padding(24.dp),
@@ -870,7 +870,7 @@ fun EmAiApp(activity: MainActivity) {
                         Text("Urungkan", color = accent, fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable {
-                                undoMsg?.let { msgs = (msgs + it).sortedByDescending { m -> m.uid } }
+                                undoMsg?.let { msgs = (msgs + it).newestFirst() }
                                 undoMsg = null
                             })
                     }

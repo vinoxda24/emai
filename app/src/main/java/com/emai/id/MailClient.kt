@@ -27,6 +27,7 @@ data class Msg(
     val to: String = "",
     val cc: String = "",
     val hasAttach: Boolean = false,
+    val ts: Long = 0, // epoch dari header Date, buat urutan terbaru di atas
 )
 
 data class Attachment(val name: String, val mime: String, val bytes: ByteArray)
@@ -149,7 +150,7 @@ class ImapClient(private val acc: Account) {
                 "FETCH $from:$exists (UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
             )
             val msgs = lines.filter { it.contains(" FETCH ") }.mapNotNull { parseMsg(it) }
-            return msgs.sortedByDescending { it.uid }
+            return msgs.newestFirst()
         } finally { runCatching { cmd("LOGOUT") } }
     }
 
@@ -160,16 +161,19 @@ class ImapClient(private val acc: Account) {
             val m = Regex("""(?im)^$name:\s*(.*(?:\r?\n[ \t].*)*)""").find(line) ?: return ""
             return decodeMime(m.groupValues[1].replace(Regex("""\r?\n[ \t]"""), " ").trim())
         }
+        val dateRaw = header("Date")
+        val ts = parseDateEpoch(dateRaw)
         return Msg(
             uid = uid,
             from = header("From").ifBlank { "(tanpa pengirim)" },
             subject = header("Subject").ifBlank { "(tanpa subjek)" },
-            date = shortDate(header("Date")),
+            date = if (ts > 0) shortDateEpoch(ts) else shortDate(dateRaw),
             seen = flags.contains("\\Seen"),
             starred = flags.contains("\\Flagged"),
             to = header("To"), cc = header("Cc"),
             hasAttach = line.contains("attachment", true) ||
                 line.contains("filename", true),
+            ts = ts,
         )
     }
 
@@ -219,7 +223,7 @@ class ImapClient(private val acc: Account) {
                     "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
             )
             return fl.filter { it.contains(" FETCH ") }
-                .mapNotNull { parseMsg(it) }.sortedByDescending { it.uid }
+                .mapNotNull { parseMsg(it) }.newestFirst()
         } finally { runCatching { cmd("LOGOUT") } }
     }
 
@@ -300,7 +304,12 @@ class ImapClient(private val acc: Account) {
 
 fun decodeMime(s: String): String {
     // =?charset?B?...?= / =?charset?Q?...?=
-    return Regex("""=\?([^?]+)\?([BbQq])\?([^?]*)\?=""").replace(s) { m ->
+    // Spasi/lipat baris di antara dua encoded-word berurutan bukan isi:
+    // buang dulu, kalau tidak subjek jadi "G oogle" / "H arry".
+    var joined = s
+    val adjacent = Regex("""(\?=)[ \t]+(=\?)""")
+    while (adjacent.containsMatchIn(joined)) joined = adjacent.replace(joined, "$1$2")
+    return Regex("""=\?([^?]+)\?([BbQq])\?([^?]*)\?=""").replace(joined) { m ->
         val (cs, enc, data) = m.destructured
         runCatching {
             val bytes = if (enc.equals("B", true)) Base64.decode(data, Base64.DEFAULT)
@@ -318,6 +327,39 @@ fun decodeMime(s: String): String {
             String(bytes, charset(cs))
         }.getOrDefault(data)
     }.replace("\"", "").trim()
+}
+
+/** Urutan list: tanggal header terbaru paling atas, UID penentu seri. */
+fun List<Msg>.newestFirst(): List<Msg> =
+    sortedWith(compareByDescending<Msg> { it.ts }.thenByDescending { it.uid })
+
+/** Header Date RFC 822 -> epoch millis (0 bila tak terbaca). */
+fun parseDateEpoch(d: String): Long {
+    val clean = d.replace(Regex("""\([^)]*\)"""), " ")
+        .replace(Regex("""\s+"""), " ").trim()
+        .replace(" GMT", " +0000").replace(" UT", " +0000")
+        .replace(" UTC", " +0000")
+    val patterns = listOf(
+        "EEE, dd MMM yyyy HH:mm:ss Z",
+        "EEE, dd MMM yyyy HH:mm Z",
+        "dd MMM yyyy HH:mm:ss Z",
+        "dd MMM yyyy HH:mm Z",
+    )
+    for (pat in patterns) {
+        runCatching {
+            val f = java.text.SimpleDateFormat(pat, java.util.Locale.US)
+            f.isLenient = true
+            return f.parse(clean)?.time ?: 0L
+        }
+    }
+    return 0L
+}
+
+/** Epoch -> "16 Dec 03:00" waktu Asia/Jakarta, biar urutan tampil lurus. */
+fun shortDateEpoch(ts: Long): String {
+    val f = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US)
+    f.timeZone = java.util.TimeZone.getTimeZone("Asia/Jakarta")
+    return f.format(java.util.Date(ts))
 }
 
 fun shortDate(d: String): String {

@@ -58,7 +58,7 @@ object Store {
             arr.put(JSONObject().apply {
                 put("uid", m.uid); put("from", m.from); put("subject", m.subject)
                 put("date", m.date); put("seen", m.seen); put("starred", m.starred)
-                put("to", m.to); put("cc", m.cc); put("att", m.hasAttach)
+                put("to", m.to); put("cc", m.cc); put("att", m.hasAttach); put("ts", m.ts)
             })
         }
         prefs(ctx, "emai_cache").edit().putString("$accId|$folder", arr.toString()).apply()
@@ -84,7 +84,7 @@ object Store {
             val o = arr.getJSONObject(i)
             Msg(o.optLong("uid"), o.optString("from"), o.optString("subject"),
                 o.optString("date"), o.optBoolean("seen"), o.optBoolean("starred"),
-                o.optString("to"), o.optString("cc"), o.optBoolean("att"))
+                o.optString("to"), o.optString("cc"), o.optBoolean("att"), o.optLong("ts"))
         }
     }
 }
