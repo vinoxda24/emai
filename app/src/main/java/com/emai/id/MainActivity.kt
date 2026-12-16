@@ -1046,10 +1046,13 @@ fun EmAiApp(activity: MainActivity) {
                 ) {
                     Box(
                         // Lebar panel presisi per kolom, nama ngga kepotong:
-                        // 3=264, 4=288, 5=332, 6=396dp (tiap sel >=59dp,
-                        // cukup buat vinoxda.22 di 9.5sp).
+                        // 3=264, 4=288, 5=322, 6=384dp. Kolom 5 panel ikut
+                        // mengecil dari 6, baris berkurang (tinggi panel auto,
+                        // nempel bawah di atas menu).
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
-                            .width(maxOf(192 + accCols * 24, 12 + accCols * 64).dp)
+                            .width(when (accCols) {
+                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 322; else -> 384
+                            }.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
                         Column {
@@ -1081,7 +1084,9 @@ fun EmAiApp(activity: MainActivity) {
                                         ) {
                                             // List akun nama doang bersih, tanpa badge.
                                             // Badge cuma di panel akun bawah akun aktif.
-                                            Text(acc.name, fontSize = 9.5.sp, lineHeight = 11.sp,
+                                            Text(acc.name,
+                                                fontSize = if (accCols >= 5) 9.sp else 9.5.sp,
+                                                lineHeight = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (on) Bg else Txt,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
