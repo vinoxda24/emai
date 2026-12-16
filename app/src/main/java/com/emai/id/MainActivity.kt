@@ -1588,6 +1588,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold)
                     }
                 }
+            }
         }
     }
 }
