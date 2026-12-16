@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.*
@@ -711,7 +712,8 @@ fun EmAiApp(activity: MainActivity) {
 
                 // Burger bulat bawah kiri + tulis bulat bawah kanan (bg sama)
                 Box(
-                    Modifier.align(Alignment.BottomStart).padding(18.dp).size(52.dp)
+                    Modifier.align(Alignment.BottomStart).zIndex(10f)
+                        .padding(18.dp).size(52.dp)
                         .clip(CircleShape).background(Panel)
                         .clickable { drawerOpen = !drawerOpen; sheetOpen = false },
                     contentAlignment = Alignment.Center
@@ -738,7 +740,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Column(
-                        Modifier.padding(start = 10.dp, bottom = 80.dp),
+                        Modifier.padding(start = 10.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
@@ -820,7 +822,7 @@ fun EmAiApp(activity: MainActivity) {
 
                 // List akun muncul di ATAS panel menu (drawer tetap tampil,
                 // panel akun tetap di bawah menu), jangan mojok di bawah layar.
-                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 80 (di atas burger).
+                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 92 (di atas burger).
                 AnimatedVisibility(
                     visible = sheetOpen,
                     enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
@@ -828,7 +830,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 278.dp).width(240.dp)
+                        Modifier.padding(start = 10.dp, bottom = 290.dp).width(240.dp)
                             .clip(FieldShape).background(Panel).padding(10.dp)
                     ) {
                         Column {
