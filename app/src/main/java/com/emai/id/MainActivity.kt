@@ -46,6 +46,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -173,21 +176,33 @@ fun EmAiApp(activity: MainActivity) {
     var pendingExportIds by remember { mutableStateOf<Set<String>?>(null) }
     val clipboard = LocalClipboardManager.current
 
-    fun refresh() {
-        val acc = active ?: run { msgs = emptyList(); return }
-        msgs = Store.cachedMsgs(ctx, acc.id, folder)
+    fun refresh(target: Account? = active, targetFolder: String = folder) {
+        val acc = target ?: run { msgs = emptyList(); return }
+        msgs = Store.cachedMsgs(ctx, acc.id, targetFolder)
         loading = true; error = null
         scope.launch {
             try {
-                val fresh = withContext(Dispatchers.IO) { ImapClient(acc).fetch(folder) }
-                msgs = fresh
-                Store.cacheMsgs(ctx, acc.id, folder, fresh)
+                val fresh = withContext(Dispatchers.IO) { ImapClient(acc).fetch(targetFolder) }
+                // Jangan timpa tampilan bila akun/folder sudah berganti
+                if (activeId == acc.id && folder == targetFolder) msgs = fresh
+                Store.cacheMsgs(ctx, acc.id, targetFolder, fresh)
             } catch (e: Exception) {
-                error = e.message ?: "Gagal memuat"
+                if (activeId == acc.id && folder == targetFolder)
+                    error = e.message ?: "Gagal memuat"
             } finally { loading = false }
         }
     }
+    // Sinkron otomatis: app dibuka, akun/folder berganti
     LaunchedEffect(active?.id, folder) { refresh() }
+    // Sinkron otomatis tiap app kembali ke depan (ON_RESUME)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, active?.id, folder) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     LaunchedEffect(search, folder, active?.id) {
         if (search.isBlank()) { searchResults = null; return@LaunchedEffect }
         delay(600)
@@ -242,8 +257,9 @@ fun EmAiApp(activity: MainActivity) {
                 Store.saveAccounts(ctx, accounts)
                 activeId = acc.id; Store.setActiveId(ctx, acc.id)
                 addOpen = false; sheetOpen = false; drawerOpen = false
-                toast = "Akun Google tersambung"
-                refresh()
+                folder = "Inbox"
+                toast = "Akun Google tersambung, sinkron…"
+                refresh(acc, "Inbox")
             } catch (e: Exception) {
                 toast = "Login Google gagal: ${e.message}"
             }
@@ -963,7 +979,9 @@ fun EmAiApp(activity: MainActivity) {
                         Store.saveAccounts(ctx, accounts)
                         activeId = acc.id; Store.setActiveId(ctx, acc.id)
                         addOpen = false; sheetOpen = false; drawerOpen = false
-                        toast = "Akun tersambung"
+                        folder = "Inbox"
+                        toast = "Akun tersambung, sinkron…"
+                        refresh(acc, "Inbox")
                     } catch (e: Exception) {
                         val m = e.message ?: e.javaClass.simpleName
                         done(
