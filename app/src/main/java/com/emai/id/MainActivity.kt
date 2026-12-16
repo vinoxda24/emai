@@ -1612,17 +1612,10 @@ fun SettingsScreen(
                     },
                     color = Muted, fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp))
-                // Status per akun (polling 25 dtk jalur utama andal,
-                // IDLE mempercepat): sekali screenshot ketahuan
-                // akun mana yang putus dan kenapa.
-                if (statusTick >= 0) {
-                    MailWatchService.statusByAccount.values.sorted()
-                        .forEach { line ->
-                            Text(line, color = Muted, fontSize = 11.sp,
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp))
-                        }
-                }
+                // Status per akun disembunyikan (Bos: cukup indikator
+                // lampu titik hijau dekat pencarian + satu baris
+                // realtime di atas). Data statusByAccount tetap
+                // dicatat service buat diagnosis internal.
                 // Optimasi baterai aktif = alarm/keepalive bisa meleset
                 // dan TECNO bisa membunuh pemantau: prompt matikan,
                 // status terdegradasi ditampilkan jujur.
@@ -1656,11 +1649,6 @@ fun SettingsScreen(
                             color = accent, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold)
                     }
-                } else {
-                    Text("Optimasi baterai mati • push penuh",
-                        color = Muted, fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                            .padding(bottom = 10.dp))
                 }
                 Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)
                     .fillMaxWidth().heightIn(min = 44.dp).clip(FieldShape)
