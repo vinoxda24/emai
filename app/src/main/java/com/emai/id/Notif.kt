@@ -1555,6 +1555,19 @@ object OtpBubble {
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
+                val copyTv = android.widget.TextView(app).apply {
+                    text = "COPY"
+                    textSize = 11f
+                    maxLines = 1
+                    setSingleLine(true)
+                    includeFontPadding = false
+                    setTextColor(0xFF171423.toInt())
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    gravity = android.view.Gravity.CENTER
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
                 val box = android.widget.LinearLayout(app).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     gravity = android.view.Gravity.CENTER_HORIZONTAL
@@ -1565,7 +1578,7 @@ object OtpBubble {
                         setColor(0xFFB7A6FF.toInt())
                     }
                     elevation = 8 * d
-                    addView(tv)
+                    addView(copyTv); addView(tv)
                     setOnClickListener {
                         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
