@@ -393,6 +393,33 @@ class CopyOtpReceiver : BroadcastReceiver() {
 object OtpBubble {
     private var view: android.view.View? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var circleBmp: android.graphics.Bitmap? = null
+
+    /** Bitmap lingkaran 144px, decode+potong di background thread dan
+     *  di-cache: dulu decode 512px + canvas di main thread tiap bubble
+     *  tampil, ikut menyumbang Choreographer skipped frames. */
+    private fun circleBitmap(app: Context): android.graphics.Bitmap? {
+        circleBmp?.let { return it }
+        val bmp = runCatching {
+            android.graphics.BitmapFactory.decodeResource(
+                app.resources, R.drawable.mail_icon)
+        }.getOrNull() ?: return null
+        val size = 144
+        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, size, size, true)
+        val circle = android.graphics.Bitmap.createBitmap(
+            size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(circle).apply {
+            val paint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.BitmapShader(
+                    scaled, android.graphics.Shader.TileMode.CLAMP,
+                    android.graphics.Shader.TileMode.CLAMP)
+            }
+            drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        }
+        circleBmp = circle
+        return circle
+    }
 
     /** force=true buat tombol Tes bubble: tampil walau saklar mati,
      *  kegagalan dilaporkan toast, ngga gagal senyap. */
@@ -414,7 +441,9 @@ object OtpBubble {
                 Intent(app, MailWatchService::class.java)
                     .putExtra("bubbleHold", true))
         }
-        handler.post {
+        Thread {
+            val circle = circleBitmap(app)
+            handler.post {
             runCatching {
                 // Batalkan timer hide bubble sebelumnya: timer lama yang
                 // ngga dibatalkan membunuh bubble baru di tengah jalan.
@@ -425,27 +454,8 @@ object OtpBubble {
                 val d = app.resources.displayMetrics.density
                 // Bubble lingkaran pakai gambar mail (icon app), kode di
                 // bawahnya, klik di mana saja = salin kode.
-                val bmp = runCatching {
-                    android.graphics.BitmapFactory.decodeResource(
-                        app.resources, R.drawable.mail_icon)
-                }.getOrNull()
                 val img = android.widget.ImageView(app).apply {
-                    if (bmp != null) {
-                        val circle = android.graphics.Bitmap.createBitmap(
-                            bmp.width, bmp.height,
-                            android.graphics.Bitmap.Config.ARGB_8888)
-                        android.graphics.Canvas(circle).apply {
-                            val paint = android.graphics.Paint(
-                                android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                shader = android.graphics.BitmapShader(
-                                    bmp, android.graphics.Shader.TileMode.CLAMP,
-                                    android.graphics.Shader.TileMode.CLAMP)
-                            }
-                            drawCircle(bmp.width / 2f, bmp.height / 2f,
-                                minOf(bmp.width, bmp.height) / 2f, paint)
-                        }
-                        setImageBitmap(circle)
-                    }
+                    if (circle != null) setImageBitmap(circle)
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         (72 * d).toInt(), (72 * d).toInt())
                 }
@@ -507,7 +517,8 @@ object OtpBubble {
                     "Bubble gagal: ${e.message?.take(80)}",
                     android.widget.Toast.LENGTH_LONG).show()
             }
-        }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     fun hide(ctx: Context) {
