@@ -60,7 +60,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -114,6 +120,28 @@ fun applyDynamic(ctx: Context, on: Boolean): Color {
     return AccentCur
 }
 val FieldShape = RoundedCornerShape(16.dp)
+/** URL di isi email jadi link bisa diklik (buka browser), warna aksen/dynamic + garis bawah. */
+private val UrlRegex = Regex("""(?i)\b(?:https?://|www\.)[^\s<>"'\[\]{}|\\^`]+""")
+fun linkifyBody(text: String, accent: Color): AnnotatedString = buildAnnotatedString {
+    var last = 0
+    for (m in UrlRegex.findAll(text)) {
+        var url = m.value
+        // Buang tanda baca penutup kalimat yang bukan bagian URL.
+        while (url.isNotEmpty() && url.last() in ".,;:!?") url = url.dropLast(1)
+        while (url.endsWith(")") && url.count { it == '(' } < url.count { it == ')' })
+            url = url.dropLast(1)
+        if (url.isEmpty()) continue
+        val start = m.range.first
+        if (start > last) append(text.substring(last, start))
+        val href = if (url.startsWith("www.", true)) "https://$url" else url
+        withLink(LinkAnnotation.Url(href, TextLinkStyles(
+            SpanStyle(color = accent, textDecoration = TextDecoration.Underline)))) {
+            append(url)
+        }
+        last = start + url.length
+    }
+    if (last < text.length) append(text.substring(last))
+}
 /** Font Neue Einstellung sama Youai. Hierarki: judul Bold/SemiBold,
  *  isi Regular, label Medium, teks redup Regular. */
 val NeueEinstellung = FontFamily(
@@ -471,7 +499,7 @@ fun EmAiApp(activity: MainActivity) {
                                     Text("Salin kode $code", fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Text(readingBody!!, color = Txt, fontSize = 14.sp)
+                            Text(linkifyBody(readingBody!!, accent), color = Txt, fontSize = 14.sp)
                             if (readingBody!!.startsWith("Gagal memuat isi")) {
                                 Button(onClick = { openMsg(m) },
                                     colors = ButtonDefaults.buttonColors(
