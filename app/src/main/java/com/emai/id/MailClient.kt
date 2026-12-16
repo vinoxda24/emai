@@ -1,9 +1,13 @@
 package com.emai.id
 
 import android.util.Base64
+import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import javax.net.ssl.SSLSocketFactory
 
 data class Account(
@@ -49,17 +53,48 @@ object Folders {
 
 /** Klien IMAP minimal (SSL 993): LOGIN, SELECT, FETCH header, STORE, COPY, EXPUNGE. */
 class ImapClient(private val acc: Account) {
-    private var reader: BufferedReader? = null
+    private var input: BufferedInputStream? = null
     private var writer: OutputStreamWriter? = null
     private var tag = 0
 
-    private fun readLine(): String = reader!!.readLine() ?: throw Exception("Koneksi IMAP putus")
+    // Baca per byte: ukuran literal IMAP {n} itu BYTE, bukan char.
+    // Baca pakai Reader char bikin body ber-UTF-8 (emoji/aksen) nyangkut
+    // nunggu char yang ngga pernah datang -> isi email ngga kebaca.
+    private fun readLine(): String {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val b = input!!.read()
+            if (b < 0) {
+                if (out.size() == 0) throw Exception("Koneksi IMAP putus")
+                break
+            }
+            if (b == '\n'.code) break
+            out.write(b)
+        }
+        return out.toString(Charsets.UTF_8.name()).trimEnd('\r')
+    }
+
+    private fun readLiteral(n: Int): String {
+        val buf = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = input!!.read(buf, got, n - got)
+            if (r < 0) break
+            got += r
+        }
+        val bytes = buf.copyOf(got)
+        return runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        }.getOrElse { String(bytes, Charsets.ISO_8859_1) }
+    }
 
     private fun connect() {
         val sock = SSLSocketFactory.getDefault().createSocket()
         sock.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
         sock.soTimeout = 30000
-        reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+        input = BufferedInputStream(sock.getInputStream())
         writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
         val greet = readLine() // greeting
         if (greet.contains("BYE", true)) throw Exception("Server menolak koneksi: $greet")
@@ -105,14 +140,7 @@ class ImapClient(private val acc: Account) {
             val m = Regex("""\{(\d+)\}\s*$""").find(line)
             if (m != null) {
                 val n = m.groupValues[1].toInt()
-                val buf = CharArray(n)
-                var got = 0
-                while (got < n) {
-                    val r = reader!!.read(buf, got, n - got)
-                    if (r < 0) break
-                    got += r
-                }
-                line = line + "\n" + String(buf, 0, got)
+                line = line + "\n" + readLiteral(n)
                 // sisa baris penutup sesudah literal
                 val rest = readLine()
                 line = line + "\n" + rest
@@ -270,30 +298,93 @@ class ImapClient(private val acc: Account) {
             selectFirst(label)
             val lines = cmd("UID FETCH $uid (BODY.PEEK[TEXT])")
             val raw = lines.joinToString("\n")
-            val start = raw.indexOf("\n", raw.indexOf("{")) 
+            val start = raw.indexOf("\n", raw.indexOf("{"))
             var body = if (start >= 0) raw.substring(start + 1) else raw
-            body = body.substringBeforeLast(")\n").trim()
-            // multipart: ambil bagian text/plain pertama
-            if (body.contains("Content-Type: text/plain", true)) {
-                val idx = body.indexOf("Content-Type: text/plain", ignoreCase = true)
-                val rest = body.substring(idx)
-                val blank = rest.indexOf("\n\n").takeIf { it >= 0 }
-                    ?: rest.indexOf("\r\n\r\n")
-                if (blank >= 0) {
-                    var part = rest.substring(blank).trim()
-                    part = part.substringBefore("\n--").trim()
-                    if (rest.contains("base64", true)) {
-                        part = runCatching {
-                            String(Base64.decode(part.replace(Regex("\\s"), ""),
-                                Base64.DEFAULT), Charsets.UTF_8)
-                        }.getOrDefault(part)
-                    }
-                    return part.take(20000)
-                }
-            }
-            return body.take(20000)
+            body = body.removeSuffix(")").trim()
+            val text = extractText(body)
+            if (text.isNotBlank()) return text.take(20000)
+            // TEXT kosong (mis. cache hasil restore, UID lama): ambil raw penuh
+            val full = cmd("UID FETCH $uid (BODY.PEEK[])").joinToString("\n")
+            val fStart = full.indexOf("\n", full.indexOf("{"))
+            val fBody = (if (fStart >= 0) full.substring(fStart + 1) else full)
+                .removeSuffix(")").trim()
+            return extractText(fBody).take(20000)
         } finally { runCatching { cmd("LOGOUT") } }
     }
+
+    /** Ambil teks terbaca dari MIME: text/plain dulu, lalu text/html
+     *  dibersihkan, terakhir body apa adanya (base64/QP di-decode). */
+    private fun extractText(body: String): String {
+        for (type in listOf("text/plain", "text/html")) {
+            var idx = body.indexOf("Content-Type: $type", ignoreCase = true)
+            while (idx >= 0) {
+                val rest = body.substring(idx)
+                val blank = listOf(rest.indexOf("\r\n\r\n"), rest.indexOf("\n\n"))
+                    .filter { it >= 0 }.minOrNull()
+                if (blank != null) {
+                    val headers = rest.substring(0, blank)
+                    var part = rest.substring(blank).trim()
+                    part = part.substringBefore("\n--").trim()
+                        .removeSuffix(")").trim()
+                    val decoded = decodeTransfer(part, headers)
+                    val clean = if (type == "text/html") stripHtml(decoded)
+                        else decoded.trim()
+                    if (clean.isNotBlank()) return clean
+                }
+                idx = body.indexOf("Content-Type: $type", idx + 1, ignoreCase = true)
+            }
+        }
+        // Singlepart tanpa header MIME di TEXT: bisa base64 / QP mentah
+        val compact = body.replace(Regex("\\s"), "")
+        if (compact.length > 40 && compact.matches(Regex("[A-Za-z0-9+/=]+"))) {
+            runCatching {
+                val d = String(Base64.decode(compact, Base64.DEFAULT), Charsets.UTF_8)
+                if (d.isNotBlank() && d.none { it == '\uFFFD' }) return d.trim()
+            }
+        }
+        return decodeQuotedPrintable(body).trim()
+    }
+
+    private fun decodeTransfer(part: String, headers: String): String {
+        val charset = Regex("charset="?([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+            .find(headers)?.groupValues?.get(1)
+            ?.let { runCatching { charset(it) }.getOrNull() } ?: Charsets.UTF_8
+        return when {
+            headers.contains("base64", true) -> runCatching {
+                String(Base64.decode(part.replace(Regex("\\s"), ""), Base64.DEFAULT), charset)
+            }.getOrDefault(part)
+            headers.contains("quoted-printable", true) ->
+                decodeQuotedPrintable(part, charset)
+            else -> part
+        }
+    }
+
+    private fun decodeQuotedPrintable(s: String, charset: java.nio.charset.Charset = Charsets.UTF_8): String {
+        if (!s.contains('=')) return s
+        val out = ByteArrayOutputStream()
+        var i = 0
+        val t = s.replace("=\r\n", "").replace("=\n", "")
+        while (i < t.length) {
+            if (t[i] == '=' && i + 2 < t.length &&
+                t.substring(i + 1, i + 3).all { it in "0123456789ABCDEFabcdef" }) {
+                out.write(t.substring(i + 1, i + 3).toInt(16)); i += 3
+            } else {
+                out.write(t[i].toString().toByteArray(charset)); i++
+            }
+        }
+        return out.toString(charset.name())
+    }
+
+    private fun stripHtml(html: String): String = html
+        .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</(p|div|tr|li|h[1-6])>"), "\n")
+        .replace(Regex("<[^>]+>"), " ")
+        .replace("&nbsp;", " ").replace("&amp;", "&")
+        .replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'")
+        .replace(Regex("[ \t]+"), " ")
+        .replace(Regex("\n{3,}"), "\n\n").trim()
 
     fun testLogin(): Boolean {
         connect()

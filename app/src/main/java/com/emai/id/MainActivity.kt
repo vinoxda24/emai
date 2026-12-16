@@ -383,6 +383,44 @@ fun EmAiApp(activity: MainActivity) {
         }
     }
 
+
+    // Buka isi email: akun diambil segar dari Store (token hasil restore),
+    // bukan objek akun lama di state. Gagal/kosong tampil jelas + bisa coba lagi,
+    // jangan spinner diam.
+    fun openMsg(m: Msg) {
+        msgs = msgs.map { if (it.uid == m.uid) it.copy(seen = true) else it }
+        if (!m.seen) imapAction(listOf(m.uid), "seen")
+        reading = m; readingBody = null; readingAtt = emptyList()
+        val acc = Store.loadAccounts(ctx)
+            .firstOrNull { it.id == Store.activeId(ctx) } ?: active
+        if (acc == null) {
+            readingBody = "Gagal memuat isi: akun belum tersambung"
+            return
+        }
+        val targetFolder = folder
+        scope.launch {
+            val body = try {
+                withContext(Dispatchers.IO) {
+                    ImapClient(acc).fetchBody(targetFolder, m.uid)
+                }
+            } catch (e: Exception) {
+                "Gagal memuat isi: ${e.message}"
+            }
+            if (reading?.uid == m.uid)
+                readingBody = body.ifBlank {
+                    "Gagal memuat isi: email kosong dari server"
+                }
+            if (m.hasAttach) {
+                val atts = try {
+                    withContext(Dispatchers.IO) {
+                        ImapClient(acc).fetchAttachments(targetFolder, m.uid)
+                    }
+                } catch (_: Exception) { emptyList() }
+                if (reading?.uid == m.uid) readingAtt = atts
+            }
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) toast = if (Backup.exportTo(ctx, uri, pendingExportIds)) "Backup tersimpan" else "Backup gagal"
@@ -434,6 +472,14 @@ fun EmAiApp(activity: MainActivity) {
                                 }
                             }
                             Text(readingBody!!, color = Txt, fontSize = 14.sp)
+                            if (readingBody!!.startsWith("Gagal memuat isi")) {
+                                Button(onClick = { openMsg(m) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent, contentColor = Bg),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text("Coba lagi", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                         readingAtt.forEach { a ->
                             Row(Modifier.fillMaxWidth().clip(FieldShape).background(Cell)
@@ -695,27 +741,7 @@ fun EmAiApp(activity: MainActivity) {
                                                 checked = if (m.uid in checked) checked - m.uid
                                                 else checked + m.uid
                                             } else {
-                                                msgs = msgs.map {
-                                                    if (it.uid == m.uid) it.copy(seen = true) else it
-                                                }
-                                                if (!m.seen) imapAction(listOf(m.uid), "seen")
-                                                reading = m; readingBody = null
-                                                readingAtt = emptyList()
-                                                val acc = active
-                                                if (acc != null) scope.launch {
-                                                    readingBody = try {
-                                                        withContext(Dispatchers.IO) {
-                                                            ImapClient(acc).fetchBody(folder, m.uid)
-                                                        }
-                                                    } catch (e: Exception) {
-                                                        "Gagal memuat isi: ${e.message}"
-                                                    }
-                                                    if (m.hasAttach) readingAtt = try {
-                                                        withContext(Dispatchers.IO) {
-                                                            ImapClient(acc).fetchAttachments(folder, m.uid)
-                                                        }
-                                                    } catch (_: Exception) { emptyList() }
-                                                }
+                                                openMsg(m)
                                             }
                                         },
                                         onStar = {
