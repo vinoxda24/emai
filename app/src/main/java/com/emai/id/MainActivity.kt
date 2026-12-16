@@ -524,8 +524,6 @@ fun EmAiApp(activity: MainActivity) {
                             DropdownMenu(expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
                                 containerColor = Panel) {
-                                DropdownMenuItem(text = { Text("Akun", color = Txt) },
-                                    onClick = { menuOpen = false; sheetOpen = true })
                                 DropdownMenuItem(text = { Text("Pengaturan", color = Txt) },
                                     onClick = { menuOpen = false; settingsOpen = true })
                             }
@@ -780,6 +778,26 @@ fun EmAiApp(activity: MainActivity) {
                                     }
                                 }
                             }
+                        }
+                        // Panel akun bawah drawer (tanpa PP): nama+email aktif,
+                        // klik membuka list akun
+                        Row(
+                            Modifier.width(240.dp).clip(FieldShape)
+                                .background(Panel)
+                                .clickable { sheetOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(active?.name ?: "Belum ada akun", color = Txt,
+                                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(active?.email ?: "Klik buat tambah akun", color = Muted,
+                                    fontSize = 12.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Filled.KeyboardArrowUp, "List akun", tint = accent,
+                                modifier = Modifier.size(22.dp))
                         }
                     }
                 }
