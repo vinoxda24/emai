@@ -1543,7 +1543,12 @@ fun SettingsScreen(
                 // Status realtime + tombol tes bubble buat buktiin overlay jalan
                 Text(
                     when (rtState) {
-                        2 -> "Realtime tersambung"
+                        2 -> "Realtime tersambung" +
+                            MailWatchService.lastCheck.let {
+                                if (it == 0L) "" else " • cek terakhir " +
+                                    java.text.SimpleDateFormat("HH:mm:ss",
+                                        java.util.Locale.US)
+                                        .format(java.util.Date(it)) }
                         1 -> "Realtime belum tersambung" +
                             MailWatchService.lastError.let {
                                 if (it.isBlank()) "" else ": $it" }

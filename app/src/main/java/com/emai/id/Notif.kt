@@ -178,6 +178,11 @@ class MailWatchService : Service() {
         @Volatile var serviceRunning = false
         /** Error watcher terakhir, ditampilkan di Pengaturan buat diagnosis. */
         @Volatile var lastError = ""
+        /** Jam cek inbox terakhir sukses (epoch ms), buat diagnosis. */
+        @Volatile var lastCheck = 0L
+        /** Bubble lagi tampil: service menahan proses biar overlay
+         *  ngga ikut mati pas keluar app (TECNO membunuh proses cache). */
+        @Volatile var bubbleHold = false
     }
     private val connectedIds = mutableSetOf<String>()
     @Volatile private var running = false
@@ -188,8 +193,11 @@ class MailWatchService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!Store.setting(this, "notif", true) ||
-            !Store.setting(this, "realtime", true)) {
+        if (intent?.getBooleanExtra("bubbleHold", false) == true)
+            bubbleHold = true
+        val watch = Store.setting(this, "notif", true) &&
+            Store.setting(this, "realtime", true)
+        if (!watch && !bubbleHold) {
             stopSelf(); return START_NOT_STICKY
         }
         val notif = MailNotif.watchNotification(this)
@@ -198,7 +206,7 @@ class MailWatchService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(9001, notif)
         serviceRunning = true
-        if (!running) {
+        if (watch && !running) {
             running = true
             Thread { supervise() }.apply { isDaemon = true }.start()
         }
@@ -222,7 +230,7 @@ class MailWatchService : Service() {
                 list.forEach { acc -> startWatcher(acc, sig) }
             }
             var slept = 0
-            while (running && slept < 60_000) { Thread.sleep(1000); slept += 1000 }
+            while (running && slept < 15_000) { Thread.sleep(1000); slept += 1000 }
         }
     }
 
@@ -241,6 +249,7 @@ class MailWatchService : Service() {
                             else connectedIds.remove(acc.id)
                             connectedAccounts = connectedIds.size
                         }
+                        lastCheck = System.currentTimeMillis()
                     }, onBaseline = { uid ->
                         // Simpan baseline biar worker cadangan juga ngga
                         // menganggap email lama sebagai baru.
@@ -264,9 +273,13 @@ class MailWatchService : Service() {
                     synchronized(clients) { clients.remove(client) }
                     client.close()
                 }
+                // Reconnect agresif 3 detik (dulu 20): abort socket di
+                // TECNO sering, jeda lama bikin status "belum tersambung"
+                // dan OTP telat kedeteksi. Cek awal tiap reconnect juga
+                // menangkap email yang masuk pas koneksi putus.
                 var slept = 0
-                while (running && signature == sig && slept < 20_000) {
-                    Thread.sleep(1000); slept += 1000
+                while (running && signature == sig && slept < 3_000) {
+                    Thread.sleep(500); slept += 500
                 }
             }
         }
@@ -316,9 +329,10 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
                     // Anti-banjir: lastUid basi (service lama mati) jangan
                     // bikin email lama bunyi semua. Worker cuma notifikasi
                     // email yang benar-benar baru-baru ini (30 menit).
-                    val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+                    val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
                     val fresh = msgs.filter {
-                        it.uid > last && it.ts >= cutoff
+                        it.uid > last && (it.ts == 0L || it.ts >= cutoff ||
+                            extractOtp(it.subject) != null)
                     }
                     if (fresh.isNotEmpty()) {
                         val bodies = fresh.take(5)
@@ -393,8 +407,18 @@ object OtpBubble {
             }
             return
         }
+        // Tahan proses pakai foreground service: tanpa ini, keluar app
+        // = proses cache dibunuh TECNO = overlay bubble ikut hilang.
+        runCatching {
+            ContextCompat.startForegroundService(app,
+                Intent(app, MailWatchService::class.java)
+                    .putExtra("bubbleHold", true))
+        }
         handler.post {
             runCatching {
+                // Batalkan timer hide bubble sebelumnya: timer lama yang
+                // ngga dibatalkan membunuh bubble baru di tengah jalan.
+                handler.removeCallbacksAndMessages(null)
                 val wm = app.getSystemService(Context.WINDOW_SERVICE)
                     as android.view.WindowManager
                 view?.let { runCatching { wm.removeView(it) } }
@@ -454,6 +478,7 @@ object OtpBubble {
                             android.widget.Toast.LENGTH_SHORT).show()
                         hide(app)
                     }
+                    setOnLongClickListener { hide(app); true }
                 }
                 val type = if (Build.VERSION.SDK_INT >= 26)
                     android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -464,6 +489,7 @@ object OtpBubble {
                     android.view.WindowManager.LayoutParams.WRAP_CONTENT,
                     type,
                     android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         @Suppress("DEPRECATION")
                         android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                     android.graphics.PixelFormat.TRANSLUCENT).apply {
@@ -485,14 +511,23 @@ object OtpBubble {
     }
 
     fun hide(ctx: Context) {
+        val app = ctx.applicationContext
         handler.post {
+            handler.removeCallbacksAndMessages(null)
             view?.let {
                 runCatching {
-                    (ctx.getSystemService(Context.WINDOW_SERVICE)
-                        as android.view.WindowManager).removeView(it)
+                    (app.getSystemService(Context.WINDOW_SERVICE)
+                        as android.view.WindowManager).removeViewImmediate(it)
                 }
             }
             view = null
+            MailWatchService.bubbleHold = false
+            // Realtime mati: service cuma menahan bubble, matikan lagi.
+            if (!Store.setting(app, "notif", true) ||
+                !Store.setting(app, "realtime", true))
+                runCatching {
+                    app.stopService(Intent(app, MailWatchService::class.java))
+                }
         }
     }
 }

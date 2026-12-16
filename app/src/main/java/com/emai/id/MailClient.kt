@@ -97,6 +97,10 @@ class ImapClient(private val acc: Account) {
         val sk = SSLSocketFactory.getDefault().createSocket()
         sock = sk
         sk.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
+        // Keepalive TCP + noDelay: socket IDLE diam lama di TECNO/NAT
+        // gampang dianggap mati -> "Software caused connection abort".
+        runCatching { sk.keepAlive = true }
+        runCatching { sk.tcpNoDelay = true }
         sk.soTimeout = 30000
         input = BufferedInputStream(sk.getInputStream())
         writer = OutputStreamWriter(sk.getOutputStream(), Charsets.UTF_8)
@@ -237,14 +241,11 @@ class ImapClient(private val acc: Account) {
                 baselined = true
                 // Baru = UID di atas lastUid tersimpan, seen atau belum
                 // (OTP yang sudah kebuka di Gmail tetap harus bubble).
-                // Anti-banjir: email lama >2 jam yang baru ketahuan
-                // (service lama mati) tidak dibunyikan kecuali OTP.
-                val fresh = msgs.filter {
-                    it.uid > lastUid &&
-                        (it.ts == 0L || it.ts >= now - 2 * 60 * 60 * 1000L ||
-                            extractOtp(it.subject) != null)
-                }
-                if (maxUid > lastUid) lastUid = maxUid
+                // JANGAN saring pakai ts: kode OTP sering cuma di body
+                // (subjek tanpa kode) dan ts header bisa meleset, email
+                // OTP ikut kebuang diam-diam. Anti-banjir cukup cap 10
+                // di bawah, OTP selalu paling depan.
+                val fresh = msgs.filter { it.uid > lastUid }
                 if (fresh.isNotEmpty()) {
                     // OTP prioritas: urut OTP-di-subjek dulu, terbaru dulu,
                     // ambil 10, fetch body, lalu OTP (subjek/body) paling
@@ -262,13 +263,16 @@ class ImapClient(private val acc: Account) {
                         }.thenByDescending { it.first.uid })
                     onFresh(withBodies)
                 }
+                // lastUid maju hanya sesudah onFresh sukses, biar email
+                // yang gagal dinotifikasi dicoba lagi, bukan ditelan.
+                if (maxUid > lastUid) lastUid = maxUid
             }
             onState(true) // IDLE tersambung: indikator hijau
             checkFresh() // baseline UID, tanpa notifikasi email lama
             while (shouldRun()) {
                 val t = "A${++tag}"
                 writer!!.write("$t IDLE\r\n"); writer!!.flush()
-                sock?.soTimeout = 8 * 60 * 1000
+                sock?.soTimeout = 45 * 1000
                 var changed = false
                 var idleEnded = false
                 try {
@@ -297,10 +301,12 @@ class ImapClient(private val acc: Account) {
                     }
                 }
                 if (!shouldRun()) break
-                if (changed) {
-                    exists = selectFirst("Inbox").second
-                    checkFresh()
-                } else cmd("NOOP")
+                // Selalu cek tiap siklus IDLE (EXISTS = instan, timeout
+                // 45 detik = fallback polling). Dulu cuma cek kalau ada
+                // EXISTS: EXISTS kelewat/socket setengah mati di TECNO
+                // bikin email baru ngga pernah kedeteksi.
+                exists = selectFirst("Inbox").second
+                checkFresh()
             }
         } finally { close() }
     }
