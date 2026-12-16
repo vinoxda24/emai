@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -149,6 +150,23 @@ fun EmAiApp(activity: MainActivity) {
     val scope = rememberCoroutineScope()
     var dynamic by remember { mutableStateOf(Store.setting(ctx, "dynamic", true)) }
     val accent = remember(dynamic) { applyDynamic(ctx, dynamic) }
+    // Status bar + navigation bar persis warna background app (dynamic ikut),
+    // edge-to-edge mulus ngga kelihatan terpotong.
+    SideEffect {
+        val w = activity.window
+        @Suppress("DEPRECATION")
+        w.statusBarColor = Bg.toArgb()
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = Bg.toArgb()
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.isStatusBarContrastEnforced = false
+            w.isNavigationBarContrastEnforced = false
+        }
+        androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+    }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
@@ -320,7 +338,7 @@ fun EmAiApp(activity: MainActivity) {
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Bg, surface = Panel)) {
-        Box(Modifier.fillMaxSize().background(Bg)) {
+        Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.systemBars)) {
             if (reading != null) {
                 val m = reading!!
                 Column(Modifier.fillMaxSize().padding(16.dp),
@@ -472,10 +490,10 @@ fun EmAiApp(activity: MainActivity) {
                         )
                         if (loading) CircularProgressIndicator(
                             Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
-                        Icon(Icons.Filled.Search, "Cari", tint = Txt,
+                        Icon(Icons.Filled.Search, "Cari", tint = accent,
                             modifier = Modifier.size(22.dp).clickable { searchOpen = !searchOpen })
                         Box {
-                            Icon(Icons.Filled.MoreVert, "Menu", tint = Txt,
+                            Icon(Icons.Filled.MoreVert, "Menu", tint = accent,
                                 modifier = Modifier.size(22.dp).clickable { menuOpen = true })
                             DropdownMenu(expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
