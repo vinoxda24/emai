@@ -639,6 +639,7 @@ fun EmAiApp(activity: MainActivity) {
                                 modifier = Modifier.size(22.dp).clickable { menuOpen = true })
                             DropdownMenu(expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
+                                shape = FieldShape,
                                 containerColor = Panel) {
                                 DropdownMenuItem(text = { Text("Pengaturan", color = Txt) },
                                     onClick = { menuOpen = false; settingsOpen = true })
@@ -991,10 +992,6 @@ fun EmAiApp(activity: MainActivity) {
                             if (accounts.isEmpty())
                                 Text("Belum ada akun", color = Muted, fontSize = 12.sp)
                         }
-                        Text("+", color = accent, fontSize = 26.sp,
-                            modifier = Modifier.align(Alignment.TopEnd)
-                                .clickable { addOpen = true }
-                                .padding(horizontal = 4.dp))
                     }
                 }
 
