@@ -202,26 +202,51 @@ class ImapClient(private val acc: Account) {
         initialLastUid: Long,
         shouldRun: () -> Boolean,
         onState: (Boolean) -> Unit = {},
+        onBaseline: (Long) -> Unit = {},
         onFresh: (List<Pair<Msg, String>>) -> Unit,
     ) {
         connect()
         try {
             var (_, exists) = selectFirst("Inbox")
             var lastUid = initialLastUid
+            var baselined = false
             fun checkFresh() {
-                val msgs = fetchLatest(exists)
+                val msgs = fetchLatest(exists, 20)
                 val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
-                if (lastUid == 0L) { lastUid = maxUid; return }
+                if (!baselined) {
+                    // Baseline saat service mulai: semua email yang sudah
+                    // ada di inbox (termasuk belum dibaca lama) dianggap
+                    // lama, TIDAK dinotifikasi. Hanya email yang datang
+                    // sesudah titik ini yang bunyi/bubble. Tanpa ini,
+                    // lastUid tersimpan yang basi bikin banjir email lama
+                    // tiap realtime dinyalakan.
+                    baselined = true
+                    if (maxUid > lastUid) lastUid = maxUid
+                    onBaseline(lastUid)
+                    return
+                }
                 val fresh = msgs.filter { it.uid > lastUid && !it.seen }
                 if (maxUid > lastUid) lastUid = maxUid
-                if (fresh.isNotEmpty()) onFresh(fresh.take(5).map { m ->
-                    m to if (extractOtp(m.subject) == null)
-                        runCatching { fetchBodyLocked(m.uid) }.getOrDefault("")
-                    else ""
-                })
+                if (fresh.isNotEmpty()) {
+                    // OTP prioritas: urut OTP-di-subjek dulu, terbaru dulu,
+                    // ambil 10, fetch body, lalu OTP (subjek/body) paling
+                    // depan biar ngga ketimbun email biasa.
+                    val picked = fresh.sortedWith(
+                        compareByDescending<Msg> { extractOtp(it.subject) != null }
+                            .thenByDescending { it.uid }).take(10)
+                    val withBodies = picked.map { m ->
+                        m to if (extractOtp(m.subject) == null)
+                            runCatching { fetchBodyLocked(m.uid) }.getOrDefault("")
+                        else ""
+                    }.sortedWith(
+                        compareByDescending<Pair<Msg, String>> {
+                            extractOtp(it.first.subject, it.second) != null
+                        }.thenByDescending { it.first.uid })
+                    onFresh(withBodies)
+                }
             }
             onState(true) // IDLE tersambung: indikator hijau
-            checkFresh() // email yang masuk selagi service mati
+            checkFresh() // baseline UID, tanpa notifikasi email lama
             while (shouldRun()) {
                 val t = "A${++tag}"
                 writer!!.write("$t IDLE\r\n"); writer!!.flush()

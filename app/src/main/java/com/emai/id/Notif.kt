@@ -108,7 +108,12 @@ object MailNotif {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val nm = NotificationManagerCompat.from(ctx)
-        msgs.take(5).forEach { m ->
+        // OTP tampil duluan, jangan ketimbun email biasa.
+        val ordered = msgs.sortedWith(
+            compareByDescending<Msg> {
+                extractOtp(it.subject, bodies[it.uid] ?: "") != null
+            }.thenByDescending { it.uid })
+        ordered.take(5).forEach { m ->
             val code = extractOtp(m.subject, bodies[m.uid] ?: "")
             val builder = if (code != null) {
                 val copy = PendingIntent.getBroadcast(
@@ -222,6 +227,10 @@ class MailWatchService : Service() {
                             else connectedIds.remove(acc.id)
                             connectedAccounts = connectedIds.size
                         }
+                    }, onBaseline = { uid ->
+                        // Simpan baseline biar worker cadangan juga ngga
+                        // menganggap email lama sebagai baru.
+                        MailNotif.saveLastUid(this, acc, uid)
                     }) { fresh ->
                         fresh.maxOfOrNull { it.first.uid }?.let {
                             MailNotif.saveLastUid(this, acc, it) }
@@ -288,7 +297,13 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
                 if (last == 0L) {
                     MailNotif.saveLastUid(ctx, acc, maxUid)
                 } else if (maxUid > last) {
-                    val fresh = msgs.filter { it.uid > last && !it.seen }
+                    // Anti-banjir: lastUid basi (service lama mati) jangan
+                    // bikin email lama bunyi semua. Worker cuma notifikasi
+                    // email yang benar-benar baru-baru ini (30 menit).
+                    val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+                    val fresh = msgs.filter {
+                        it.uid > last && !it.seen && it.ts >= cutoff
+                    }
                     if (fresh.isNotEmpty()) {
                         val bodies = fresh.take(5)
                             .filter { extractOtp(it.subject) == null }
