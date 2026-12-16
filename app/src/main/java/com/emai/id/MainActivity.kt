@@ -1588,8 +1588,91 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold)
                     }
                 }
+                // TECNO/Transsion membunuh service latar walau baterai
+                // latar sudah diizinkan: autostart Phone Master +
+                // kunci di recent yang menentukan. Dua tombol ini
+                // membuka tempatnya langsung.
+                Text("TECNO: nyalakan EmAi di Auto-start, lalu kunci " +
+                    "EmAi di recent (gembok) biar OTP muncul tanpa " +
+                    "buka app.",
+                    color = Muted, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp))
+                Row(Modifier.padding(horizontal = 12.dp)
+                    .padding(bottom = 10.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f).heightIn(min = 44.dp)
+                        .clip(FieldShape).background(accent).clickable {
+                            openAutostart(settingsCtx)
+                        }.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text("Izinkan autostart", color = Bg,
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(Modifier.weight(1f).heightIn(min = 44.dp)
+                        .clip(FieldShape).background(Cell).clickable {
+                            openRecents(settingsCtx)
+                        }.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text("Kunci di recent", color = Txt,
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
+    }
+}
+
+/** Deep-link autostart Phone Master (Transsion/TECNO/Infinix/itel).
+ *  Komponennya tidak resmi dan bisa berubah antar versi HiOS:
+ *  coba beberapa kandidat, lalu buka Phone Master, terakhir
+ *  fallback detail app. */
+fun openAutostart(ctx: Context) {
+    val candidates = listOf(
+        "com.transsion.phonemaster" to
+            "com.cyin.himgr.autostart.AutoStartActivity",
+        "com.transsion.phonemanager" to
+            "com.cyin.himgr.autostart.AutoStartActivity",
+    )
+    for ((pkg, cls) in candidates) {
+        val ok = runCatching {
+            ctx.startActivity(Intent().setComponent(
+                android.content.ComponentName(pkg, cls))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (ok) return
+    }
+    val launch = ctx.packageManager
+        .getLaunchIntentForPackage("com.transsion.phonemaster")
+    if (launch != null && runCatching {
+            ctx.startActivity(launch.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess) {
+        android.widget.Toast.makeText(ctx,
+            "Phone Master > Auto-start management > nyalakan EmAi",
+            android.widget.Toast.LENGTH_LONG).show()
+        return
+    }
+    runCatching {
+        ctx.startActivity(Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.parse("package:${ctx.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/** Kunci di recent tidak bisa dilakukan dari dalam app (keputusan
+ *  sistem): buka layar recent + kasih tahu caranya. */
+fun openRecents(ctx: Context) {
+    android.widget.Toast.makeText(ctx,
+        "Tekan lama kartu EmAi > Kunci (gembok)",
+        android.widget.Toast.LENGTH_LONG).show()
+    runCatching {
+        ctx.startActivity(Intent(
+            "com.android.systemui.recent.action.TOGGLE_RECENTS")
+            .setComponent(android.content.ComponentName(
+                "com.android.systemui",
+                "com.android.systemui.recents.RecentsActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 

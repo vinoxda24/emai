@@ -268,7 +268,9 @@ class WakeReceiver : BroadcastReceiver() {
             pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "emai:wake")
                 .acquire(60_000)
         }
-        MailWatchService.onAlarmWake(ctx)
+        if (Store.setting(ctx, "notif", true) &&
+            Store.setting(ctx, "realtime", true))
+            MailWatchService.onAlarmWake(ctx)
     }
 }
 
@@ -341,6 +343,10 @@ class MailWatchService : Service() {
     @Volatile private var currentValidated = false
     @Volatile private var currentBlocked = false
     @Volatile private var nextPollDue = 0L  // elapsedRealtime
+    @Volatile private var pollRunning = false
+    @Volatile private var superviseRunning = false
+    @Volatile private var pollAliveAt = 0L  // elapsedRealtime siklus terakhir
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -360,14 +366,44 @@ class MailWatchService : Service() {
         serviceRunning = true
         instance = this
         updateDegraded()
-        if (watch && !running) {
+        if (watch) {
+            // Wakelock parsial selama realtime on: CPU tidak tidur
+            // di antara siklus poll 5 detik (TECNO agresif).
+            if (wakeLock?.isHeld != true) runCatching {
+                wakeLock = (getSystemService(Context.POWER_SERVICE)
+                    as PowerManager).newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "emai:watch")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
             running = true
             registerNetworkCallback()
-            Thread { supervise() }.apply { isDaemon = true }.start()
-            Thread { pollLoop() }.apply { isDaemon = true }.start()
+            ensureThreads()
+            scheduleCombinedAlarm()
         }
         if (intent?.getBooleanExtra("wake", false) == true) handleWake()
         return START_STICKY
+    }
+
+    /** Thread supervise/poll mati (exception/TECNO) harus hidup
+     *  lagi tanpa nunggu app dibuka. */
+    @Synchronized
+    private fun ensureThreads() {
+        if (!running) return
+        if (!superviseRunning) {
+            superviseRunning = true
+            Thread {
+                try { supervise() }
+                finally { superviseRunning = false }
+            }.apply { isDaemon = true }.start()
+        }
+        if (!pollRunning) {
+            pollRunning = true
+            pollAliveAt = SystemClock.elapsedRealtime()
+            Thread {
+                try { pollLoop() }
+                finally { pollRunning = false }
+            }.apply { isDaemon = true }.start()
+        }
     }
 
     private fun updateDegraded() {
@@ -483,6 +519,7 @@ class MailWatchService : Service() {
     }
 
     private fun registerNetworkCallback() {
+        if (netCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
             as ConnectivityManager
         // Catat jaringan awal: callback pertama onAvailable buat
@@ -577,11 +614,10 @@ class MailWatchService : Service() {
         }.filter { it > now }
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = wakePendingIntent()
-        if (dues.isEmpty()) {
-            runCatching { am.cancel(pi) }
-            return
-        }
-        val at = dues.min()
+        // Watchdog maks 45 detik: rantai alarm tidak boleh putus
+        // walau tidak ada due (thread mati/TECNO membunuh proses,
+        // alarm ini yang membangunkan lagi).
+        val at = minOf(dues.minOrNull() ?: (now + 45_000), now + 45_000)
         val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
         try {
             if (exact) am.setExactAndAllowWhileIdle(
@@ -600,6 +636,7 @@ class MailWatchService : Service() {
     /** Alarm bangun: DONE ke IDLE yang due-nya lewat, jadwalkan berikutnya. */
     fun handleWake() {
         val now = SystemClock.elapsedRealtime()
+        if (running) ensureThreads()
         synchronized(states) {
             states.values.forEach { st ->
                 val client = st.client ?: return@forEach
@@ -1006,6 +1043,7 @@ class MailWatchService : Service() {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
+            pollAliveAt = cycleStart
             // Alarm watchdog 45 detik saja (bangunkan CPU dari Doze,
             // thread loop di bawah yang jalan tiap 5 detik); exact
             // alarm tiap 5 detik boros dan bisa ditolak sistem.
@@ -1328,7 +1366,11 @@ class MailWatchService : Service() {
      *  sistem, tanpa Bos harus buka app dulu. */
     private fun scheduleRestartAlarm(delayMs: Long) {
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pi = wakePendingIntent()
+        // PendingIntent terpisah dari alarm gabungan: jadwal poll
+        // tidak boleh menimpa/membatalkan alarm restart ini.
+        val pi = PendingIntent.getBroadcast(
+            this, 9102, Intent(this, WakeReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val at = SystemClock.elapsedRealtime() + delayMs
         val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
         runCatching {
@@ -1346,6 +1388,8 @@ class MailWatchService : Service() {
 
     override fun onDestroy() {
         running = false
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
         serviceRunning = false
         if (instance === this) instance = null
         netCallback?.let {
@@ -1374,7 +1418,8 @@ class MailWatchService : Service() {
  *  foreground service dicoba; bila ditolak sistem, jalan lagi pas app dibuka). */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED &&
+        if ((intent.action == Intent.ACTION_BOOT_COMPLETED ||
+                intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) &&
             Store.setting(ctx, "notif", true)) MailNotif.schedule(ctx)
     }
 }
