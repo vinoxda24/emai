@@ -1003,8 +1003,6 @@ fun AddAccountDialog(
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
-    var imap by remember { mutableStateOf("imap.gmail.com") }
-    var smtp by remember { mutableStateOf("smtp.gmail.com") }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
@@ -1044,14 +1042,6 @@ fun AddAccountDialog(
                     label = { Text("Password aplikasi") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                OutlinedTextField(imap, { imap = it.trim() },
-                    label = { Text("Server IMAP") }, singleLine = true)
-                OutlinedTextField(smtp, { smtp = it.trim() },
-                    label = { Text("Server SMTP") }, singleLine = true)
-                Text("Gmail: aktifkan verifikasi 2 langkah, buat App Password di " +
-                    "myaccount.google.com/apppasswords, pakai itu di sini " +
-                    "(bukan password utama). Spasi di password aplikasi otomatis dibuang.",
-                    color = Muted, fontSize = 12.sp)
                 if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
                 if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))
             }
@@ -1063,7 +1053,13 @@ fun AddAccountDialog(
                     Account(
                         id = System.currentTimeMillis().toString(),
                         name = name.ifBlank { email.substringBefore("@") },
-                        email = email, pass = pass, imapHost = imap, smtpHost = smtp,
+                        email = email, pass = pass,
+                        imapHost = if (email.endsWith("@gmail.com", true) ||
+                            email.endsWith("@googlemail.com", true)) "imap.gmail.com"
+                            else "imap." + email.substringAfter("@"),
+                        smtpHost = if (email.endsWith("@gmail.com", true) ||
+                            email.endsWith("@googlemail.com", true)) "smtp.gmail.com"
+                            else "smtp." + email.substringAfter("@"),
                     )
                 ) { e -> busy = false; err = e }
             }) { Text("Sambungkan", color = accent) }
