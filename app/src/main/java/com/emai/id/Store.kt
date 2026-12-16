@@ -58,10 +58,24 @@ object Store {
             arr.put(JSONObject().apply {
                 put("uid", m.uid); put("from", m.from); put("subject", m.subject)
                 put("date", m.date); put("seen", m.seen); put("starred", m.starred)
+                put("to", m.to); put("cc", m.cc); put("att", m.hasAttach)
             })
         }
         prefs(ctx, "emai_cache").edit().putString("$accId|$folder", arr.toString()).apply()
     }
+
+    // Draft tulis email kesimpan otomatis
+    fun saveDraft(ctx: Context, to: String, subj: String, body: String) {
+        prefs(ctx, "emai_settings").edit()
+            .putString("draft_to", to).putString("draft_subj", subj)
+            .putString("draft_body", body).apply()
+    }
+    fun loadDraft(ctx: Context): Triple<String, String, String> {
+        val p = prefs(ctx, "emai_settings")
+        return Triple(p.getString("draft_to", "") ?: "",
+            p.getString("draft_subj", "") ?: "", p.getString("draft_body", "") ?: "")
+    }
+    fun clearDraft(ctx: Context) = saveDraft(ctx, "", "", "")
 
     fun cachedMsgs(ctx: Context, accId: String, folder: String): List<Msg> {
         val raw = prefs(ctx, "emai_cache").getString("$accId|$folder", null) ?: return emptyList()
@@ -69,7 +83,8 @@ object Store {
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
             Msg(o.optLong("uid"), o.optString("from"), o.optString("subject"),
-                o.optString("date"), o.optBoolean("seen"), o.optBoolean("starred"))
+                o.optString("date"), o.optBoolean("seen"), o.optBoolean("starred"),
+                o.optString("to"), o.optString("cc"), o.optBoolean("att"))
         }
     }
 }

@@ -1,6 +1,12 @@
 package com.emai.id
 
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import java.io.File
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -15,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -154,6 +162,9 @@ fun EmAiApp(activity: MainActivity) {
     var toast by remember { mutableStateOf<String?>(null) }
     var reading by remember { mutableStateOf<Msg?>(null) }
     var readingBody by remember { mutableStateOf<String?>(null) }
+    var readingAtt by remember { mutableStateOf<List<Attachment>>(emptyList()) }
+    var unreadMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
 
     fun refresh() {
         val acc = active ?: run { msgs = emptyList(); return }
@@ -170,6 +181,36 @@ fun EmAiApp(activity: MainActivity) {
         }
     }
     LaunchedEffect(active?.id, folder) { refresh() }
+    LaunchedEffect(search, folder, active?.id) {
+        if (search.isBlank()) { searchResults = null; return@LaunchedEffect }
+        delay(600)
+        val acc = active ?: return@LaunchedEffect
+        searchResults = try {
+            withContext(Dispatchers.IO) { ImapClient(acc).search(folder, search) }
+        } catch (_: Exception) { null }
+    }
+    LaunchedEffect(msgs, folder, active?.id) {
+        val acc = active ?: return@LaunchedEffect
+        if (folder == "Inbox" && msgs.isNotEmpty()) {
+            unreadMap = unreadMap + (acc.id to msgs.count { !it.seen })
+            Store.cacheMsgs(ctx, acc.id, folder, msgs)
+        }
+    }
+    LaunchedEffect(sheetOpen) {
+        if (!sheetOpen) return@LaunchedEffect
+        unreadMap = accounts.associate { a ->
+            a.id to Store.cachedMsgs(ctx, a.id, "Inbox").count { !it.seen }
+        }
+        accounts.forEach { a ->
+            scope.launch {
+                runCatching {
+                    val fresh = withContext(Dispatchers.IO) { ImapClient(a).fetch("Inbox") }
+                    Store.cacheMsgs(ctx, a.id, "Inbox", fresh)
+                    unreadMap = unreadMap + (a.id to fresh.count { !it.seen })
+                }
+            }
+        }
+    }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
     LaunchedEffect(activity.oauthCode.value, activity.oauthError.value) {
         val code = activity.oauthCode.value
@@ -243,36 +284,61 @@ fun EmAiApp(activity: MainActivity) {
                     }
                     Text(m.from, color = Muted, fontSize = 13.sp)
                     Text(m.date, color = Muted, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = Panel)
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (readingBody == null) {
+                            CircularProgressIndicator(color = accent)
+                        } else {
+                            Text(readingBody!!, color = Txt, fontSize = 14.sp)
+                        }
+                        readingAtt.forEach { a ->
+                            Row(Modifier.fillMaxWidth().clip(FieldShape).background(Cell)
+                                .clickable {
+                                    if (!openAttachment(ctx, a))
+                                        toast = "Tidak ada app buat buka ${a.name}"
+                                }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Filled.AttachFile, null, tint = accent,
+                                    modifier = Modifier.size(20.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(a.name, color = Txt, fontSize = 13.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${a.bytes.size / 1024} KB — klik buat buka",
+                                        color = Muted, fontSize = 11.sp)
+                                }
+                                Icon(Icons.Filled.Download, "Unduh", tint = accent,
+                                    modifier = Modifier.size(22.dp).clickable {
+                                        toast = if (downloadAttachment(ctx, a))
+                                            "Terunduh ke Download" else "Gagal unduh"
+                                    })
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
-                            compose = Triple(extractEmail(m.from), "Re: ${m.subject}",
+                            compose = Triple(replyAllTo(m, active?.email ?: ""),
+                                if (m.subject.startsWith("Re:")) m.subject else "Re: ${m.subject}",
                                 "\n\n--- ${m.from} ---\n" + (readingBody ?: ""))
                             reading = null
                         }, colors = ButtonDefaults.buttonColors(
-                            containerColor = accent, contentColor = Bg)) { Text("Balas") }
+                            containerColor = accent, contentColor = Bg),
+                            modifier = Modifier.weight(1f)) { Text("Balas") }
                         Button(onClick = {
                             compose = Triple("", "Fwd: ${m.subject}",
                                 "\n\n--- ${m.from} ---\n" + (readingBody ?: ""))
                             reading = null
                         }, colors = ButtonDefaults.buttonColors(
-                            containerColor = Cell, contentColor = Txt)) { Text("Teruskan") }
-                        Button(onClick = {
-                            msgs = msgs.filter { it.uid != m.uid }
-                            imapAction(listOf(m.uid), "archive"); reading = null
-                        }, colors = ButtonDefaults.buttonColors(
-                            containerColor = Cell, contentColor = Txt)) { Text("Arsip") }
+                            containerColor = Cell, contentColor = Txt),
+                            modifier = Modifier.weight(1f)) { Text("Teruskan") }
                         Button(onClick = {
                             msgs = msgs.filter { it.uid != m.uid }
                             imapAction(listOf(m.uid), "delete"); reading = null
                         }, colors = ButtonDefaults.buttonColors(
-                            containerColor = Cell, contentColor = Color(0xFFFF8A80))) { Text("Hapus") }
-                    }
-                    HorizontalDivider(color = Panel)
-                    if (readingBody == null) {
-                        CircularProgressIndicator(color = accent)
-                    } else {
-                        Text(readingBody!!, color = Txt, fontSize = 14.sp,
-                            modifier = Modifier.verticalScroll(rememberScrollState()))
+                            containerColor = Cell, contentColor = Color(0xFFFF8A80)),
+                            modifier = Modifier.weight(1f)) { Text("Hapus") }
                     }
                 }
             } else if (settingsOpen) {
@@ -294,12 +360,16 @@ fun EmAiApp(activity: MainActivity) {
             } else if (compose != null) {
                 ComposeScreen(accent, compose!!,
                     onBack = { compose = null },
-                    onSend = { to, subj, body ->
+                    onDraft = { to, subj, body -> Store.saveDraft(ctx, to, subj, body) },
+                    onSend = { to, subj, body, atts ->
                         val acc = active
                         if (acc == null) { toast = "Belum ada akun" }
                         else scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { smtpSend(acc, to, subj, body) }
+                                withContext(Dispatchers.IO) {
+                                    smtpSend(acc, to, subj, body, atts)
+                                }
+                                Store.clearDraft(ctx)
                                 toast = "Terkirim"; compose = null
                             } catch (e: Exception) { toast = e.message }
                         }
@@ -364,18 +434,28 @@ fun EmAiApp(activity: MainActivity) {
                     val pullState = rememberPullToRefreshState()
                     PullToRefreshBox(
                         isRefreshing = loading, onRefresh = { refresh() },
-                        state = pullState, modifier = Modifier.weight(1f)
-                    ) {
-                        val shown = msgs.filter {
-                            search.isBlank() || it.from.contains(search, true) ||
-                                it.subject.contains(search, true)
+                        state = pullState, modifier = Modifier.weight(1f),
+                        indicator = {
+                            PullToRefreshDefaults.Indicator(
+                                state = pullState, isRefreshing = loading,
+                                color = accent, containerColor = Panel,
+                                modifier = Modifier.align(Alignment.TopCenter))
                         }
+                    ) {
+                        val shown = if (search.isBlank()) msgs else searchResults
+                            ?: msgs.filter {
+                                it.from.contains(search, true) ||
+                                    it.subject.contains(search, true)
+                            }
                         if (active == null) {
                             Column(
                                 Modifier.fillMaxSize().padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
+                                Icon(Icons.Filled.Email, null, tint = Muted.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(84.dp))
+                                Spacer(Modifier.height(16.dp))
                                 Text("Belum ada akun", color = Txt, fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(16.dp))
@@ -389,6 +469,9 @@ fun EmAiApp(activity: MainActivity) {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
+                                Icon(Icons.Filled.Email, null, tint = Muted.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(84.dp))
+                                Spacer(Modifier.height(16.dp))
                                 Text(error ?: "Tidak ada pesan", color = Muted, fontSize = 14.sp)
                                 Spacer(Modifier.height(12.dp))
                                 Button(onClick = { refresh() },
@@ -418,7 +501,7 @@ fun EmAiApp(activity: MainActivity) {
                                                 }
                                             }
                                         },
-                                        onLongPress = { vibrate(ctx); ctxMsg = m },
+                                        onLongPress = { vibrate(ctx); ctxMsg = m }, onVibrate = { vibrate(ctx) },
                                         onClick = {
                                             if (selMode) {
                                                 checked = if (m.uid in checked) checked - m.uid
@@ -429,6 +512,7 @@ fun EmAiApp(activity: MainActivity) {
                                                 }
                                                 if (!m.seen) imapAction(listOf(m.uid), "seen")
                                                 reading = m; readingBody = null
+                                                readingAtt = emptyList()
                                                 val acc = active
                                                 if (acc != null) scope.launch {
                                                     readingBody = try {
@@ -438,6 +522,11 @@ fun EmAiApp(activity: MainActivity) {
                                                     } catch (e: Exception) {
                                                         "Gagal memuat isi: ${e.message}"
                                                     }
+                                                    if (m.hasAttach) readingAtt = try {
+                                                        withContext(Dispatchers.IO) {
+                                                            ImapClient(acc).fetchAttachments(folder, m.uid)
+                                                        }
+                                                    } catch (_: Exception) { emptyList() }
                                                 }
                                             }
                                         },
@@ -467,7 +556,7 @@ fun EmAiApp(activity: MainActivity) {
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(18.dp).size(52.dp)
                         .clip(CircleShape).background(Panel)
-                        .clickable { compose = Triple("", "", "") },
+                        .clickable { compose = Store.loadDraft(ctx) },
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Filled.Edit, "Tulis", tint = accent, modifier = Modifier.size(30.dp)) }
 
@@ -481,9 +570,9 @@ fun EmAiApp(activity: MainActivity) {
                 // Drawer melayang di bawah
                 AnimatedVisibility(
                     visible = drawerOpen && !sheetOpen,
-                    enter = slideInHorizontally { -it } + fadeIn(),
-                    exit = if (sheetOpen) slideOutVertically { it } + fadeOut()
-                    else slideOutHorizontally { -it } + fadeOut(),
+                    enter = slideInHorizontally(tween(320)) { -it } + fadeIn(tween(320)),
+                    exit = if (sheetOpen) slideOutVertically(tween(280)) { it } + fadeOut(tween(280))
+                    else slideOutHorizontally(tween(280)) { -it } + fadeOut(tween(280)),
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Column(
@@ -492,7 +581,7 @@ fun EmAiApp(activity: MainActivity) {
                     ) {
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
                         Column(
-                            Modifier.width(320.dp).clip(RoundedCornerShape(28.dp))
+                            Modifier.width(320.dp).clip(FieldShape)
                                 .background(Panel).padding(14.dp)
                         ) {
                             val menu = listOf(
@@ -539,7 +628,7 @@ fun EmAiApp(activity: MainActivity) {
                         }
                         // Panel email kecil di bawah menu
                         Row(
-                            Modifier.width(320.dp).clip(RoundedCornerShape(24.dp))
+                            Modifier.width(320.dp).clip(FieldShape)
                                 .background(Panel)
                                 .clickable { sheetOpen = true }
                                 .padding(14.dp),
@@ -572,13 +661,13 @@ fun EmAiApp(activity: MainActivity) {
                 // List akun naik dari bawah, 2 baris, panel sempit
                 AnimatedVisibility(
                     visible = sheetOpen,
-                    enter = slideInVertically { it } + fadeIn(),
-                    exit = slideOutVertically { it } + fadeOut(),
+                    enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
+                    exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(280)),
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
                         Modifier.padding(start = 10.dp, bottom = 10.dp).width(248.dp)
-                            .clip(RoundedCornerShape(20.dp)).background(Panel).padding(10.dp)
+                            .clip(FieldShape).background(Panel).padding(10.dp)
                     ) {
                         Column {
                             Box(
@@ -607,10 +696,22 @@ fun EmAiApp(activity: MainActivity) {
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
                                                 ).padding(horizontal = 6.dp, vertical = 5.dp)
                                         ) {
-                                            Text(acc.name, fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (on) Bg else Txt,
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(acc.name, fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (on) Bg else Txt,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false))
+                                                val unread = unreadMap[acc.id] ?: 0
+                                                if (unread > 0) Text(
+                                                    if (unread > 99) "99+" else unread.toString(),
+                                                    color = if (on) accent else Bg, fontSize = 8.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.clip(CircleShape)
+                                                        .background(if (on) Bg else accent)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp))
+                                            }
                                             Text(acc.email, fontSize = 8.5.sp,
                                                 color = if (on) Color(0xFF3D3660) else Muted,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -673,7 +774,8 @@ fun EmAiApp(activity: MainActivity) {
                             modifier = Modifier.fillMaxWidth().clickable {
                                 ctxMsg = null
                                 when (opt) {
-                                    "Balas semua" -> compose = Triple(extractEmail(m.from),
+                                    "Balas semua" -> compose = Triple(
+                                        replyAllTo(m, active?.email ?: ""),
                                         "Re: ${m.subject}", "\n\n--- ${m.from} ---\n${m.subject}")
                                     "Teruskan" -> compose = Triple("",
                                         "Fwd: ${m.subject}", "\n\n--- ${m.from} ---\n${m.subject}")
@@ -800,14 +902,52 @@ fun EmAiApp(activity: MainActivity) {
 fun extractEmail(from: String): String =
     Regex("""[\w.+-]+@[\w-]+\.[\w.]+""").find(from)?.value ?: from
 
+fun allEmails(s: String): List<String> =
+    Regex("""[\w.+-]+@[\w-]+\.[\w.]+""").findAll(s).map { it.value }.toList()
+
+/** Balas semua beneran: pengirim + semua penerima To/Cc, kecuali akun sendiri. */
+fun replyAllTo(m: Msg, own: String): String =
+    (allEmails(m.from) + allEmails(m.to) + allEmails(m.cc))
+        .distinctBy { it.lowercase() }
+        .filter { !it.equals(own, true) }
+        .joinToString(", ")
+
+fun openAttachment(ctx: Context, a: Attachment): Boolean = runCatching {
+    val dir = File(ctx.cacheDir, "attachments").apply { mkdirs() }
+    val f = File(dir, a.name.replace(Regex("[^\\w.\- ]"), "_"))
+    f.writeBytes(a.bytes)
+    val uri = FileProvider.getUriForFile(ctx, "com.emai.id.fileprovider", f)
+    ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, a.mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    })
+    true
+}.getOrDefault(false)
+
+fun downloadAttachment(ctx: Context, a: Attachment): Boolean = runCatching {
+    if (Build.VERSION.SDK_INT >= 29) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, a.name)
+            put(MediaStore.Downloads.MIME_TYPE, a.mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val uri = ctx.contentResolver.insert(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+        ctx.contentResolver.openOutputStream(uri)?.use { it.write(a.bytes) } ?: return false
+        true
+    } else openAttachment(ctx, a)
+}.getOrDefault(false)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MsgRow(
     m: Msg, accent: Color, selMode: Boolean, checked: Boolean,
     onSwipeTitle: (String?) -> Unit, onReply: () -> Unit, onArchive: () -> Unit,
     onLongPress: () -> Unit, onClick: () -> Unit, onStar: () -> Unit,
+    onVibrate: () -> Unit = {},
 ) {
     var dx by remember(m.uid) { mutableFloatStateOf(0f) }
+    var buzzed by remember(m.uid) { mutableStateOf(false) }
     val density = LocalDensity.current
     val threshold = with(density) { 110.dp.toPx() }
     Row(
@@ -822,14 +962,17 @@ fun MsgRow(
                 if (!selMode) detectHorizontalDragGestures(
                     onDragEnd = {
                         when {
-                            dx > threshold -> onArchive()
-                            dx < -threshold -> onReply()
+                            dx > threshold -> { onVibrate(); onArchive() }
+                            dx < -threshold -> { onVibrate(); onReply() }
                         }
-                        dx = 0f; onSwipeTitle(null)
+                        dx = 0f; buzzed = false; onSwipeTitle(null)
                     },
-                    onDragCancel = { dx = 0f; onSwipeTitle(null) },
+                    onDragCancel = { dx = 0f; buzzed = false; onSwipeTitle(null) },
                 ) { _, drag ->
                     dx += drag
+                    if (!buzzed && kotlin.math.abs(dx) > threshold) {
+                        buzzed = true; onVibrate()
+                    }
                     onSwipeTitle(when {
                         dx > 40 -> "Arsip"
                         dx < -40 -> "Balas"
@@ -853,11 +996,15 @@ fun MsgRow(
                     fontWeight = FontWeight.ExtraBold)
             }
         }
+        if (!selMode) {
+            Box(Modifier.size(8.dp).clip(CircleShape)
+                .background(if (m.seen) Color.Transparent else accent))
+        }
         Column(Modifier.weight(1f)) {
             Row {
                 Text(
                     m.from.substringBefore("<").trim().ifBlank { m.from },
-                    color = Txt, fontSize = 13.sp,
+                    color = if (m.seen) Muted else Txt, fontSize = 13.sp,
                     fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -866,10 +1013,13 @@ fun MsgRow(
             }
             Text(
                 m.subject, color = if (m.seen) Muted else Txt, fontSize = 13.sp,
+                fontWeight = if (m.seen) FontWeight.Normal else FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
+        if (m.hasAttach) Icon(Icons.Filled.AttachFile, "Ada lampiran",
+            tint = Muted, modifier = Modifier.size(16.dp))
         Icon(
             if (m.starred) Icons.Filled.Star else Icons.Filled.StarBorder,
             "Bintang", tint = if (m.starred) accent else Muted,
@@ -953,11 +1103,34 @@ fun SettingRow(icon: ImageVector, title: String, sub: String?,
 @Composable
 fun ComposeScreen(
     accent: Color, init: Triple<String, String, String>,
-    onBack: () -> Unit, onSend: (String, String, String) -> Unit,
+    onBack: () -> Unit,
+    onDraft: (String, String, String) -> Unit = { _, _, _ -> },
+    onSend: (String, String, String, List<Attachment>) -> Unit,
 ) {
     var to by remember { mutableStateOf(init.first) }
     var subj by remember { mutableStateOf(init.second) }
     var body by remember { mutableStateOf(init.third) }
+    var atts by remember { mutableStateOf<List<Attachment>>(emptyList()) }
+    val ctx = LocalContext.current
+    val pickAtt = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val picked = uris.mapNotNull { uri ->
+            runCatching {
+                val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(
+                        c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME))
+                    else null
+                } ?: "lampiran"
+                val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@runCatching null
+                if (bytes.size > 15_000_000) null
+                else Attachment(name, ctx.contentResolver.getType(uri)
+                    ?: "application/octet-stream", bytes)
+            }.getOrNull()
+        }
+        atts = atts + picked
+    }
+    LaunchedEffect(to, subj, body) { delay(500); onDraft(to, subj, body) }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -965,13 +1138,31 @@ fun ComposeScreen(
                 modifier = Modifier.size(22.dp).clickable { onBack() })
             Text("Tulis email", color = Txt, fontSize = 19.sp,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Icon(Icons.Filled.AttachFile, "Lampiran", tint = accent,
+                modifier = Modifier.size(22.dp).clickable {
+                    pickAtt.launch(arrayOf("*/*"))
+                })
             Icon(Icons.AutoMirrored.Filled.Send, "Kirim", tint = accent,
-                modifier = Modifier.size(22.dp).clickable { onSend(to, subj, body) })
+                modifier = Modifier.size(22.dp).clickable { onSend(to, subj, body, atts) })
         }
         OutlinedTextField(to, { to = it }, Modifier.fillMaxWidth(),
             label = { Text("Ke") }, singleLine = true, shape = FieldShape, colors = fieldColors())
         OutlinedTextField(subj, { subj = it }, Modifier.fillMaxWidth(),
             label = { Text("Subjek") }, singleLine = true, shape = FieldShape, colors = fieldColors())
+        atts.forEach { a ->
+            Row(Modifier.fillMaxWidth().clip(FieldShape).background(Cell)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Filled.AttachFile, null, tint = accent,
+                    modifier = Modifier.size(18.dp))
+                Text("${a.name} (${a.bytes.size / 1024} KB)", color = Txt,
+                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.Close, "Hapus lampiran", tint = Muted,
+                    modifier = Modifier.size(18.dp).clickable { atts = atts - a })
+            }
+        }
         OutlinedTextField(body, { body = it },
             Modifier.fillMaxWidth().weight(1f), label = { Text("Isi") }, shape = FieldShape, colors = fieldColors())
     }

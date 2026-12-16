@@ -24,7 +24,12 @@ data class Msg(
     val date: String,
     var seen: Boolean,
     var starred: Boolean,
+    val to: String = "",
+    val cc: String = "",
+    val hasAttach: Boolean = false,
 )
+
+data class Attachment(val name: String, val mime: String, val bytes: ByteArray)
 
 object Folders {
     // label UI -> kandidat nama folder IMAP (Gmail dulu, lalu umum)
@@ -130,7 +135,7 @@ class ImapClient(private val acc: Account) {
             if (exists == 0) return emptyList()
             val from = maxOf(1, exists - limit + 1)
             val lines = cmd(
-                "FETCH $from:$exists (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"
+                "FETCH $from:$exists (UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
             )
             val msgs = lines.filter { it.contains(" FETCH ") }.mapNotNull { parseMsg(it) }
             return msgs.sortedByDescending { it.uid }
@@ -151,6 +156,9 @@ class ImapClient(private val acc: Account) {
             date = shortDate(header("Date")),
             seen = flags.contains("\\Seen"),
             starred = flags.contains("\\Flagged"),
+            to = header("To"), cc = header("Cc"),
+            hasAttach = line.contains("attachment", true) ||
+                line.contains("filename", true),
         )
     }
 
@@ -180,6 +188,64 @@ class ImapClient(private val acc: Account) {
                     cmd("EXPUNGE")
                 }
             }
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    /** Cari ke server IMAP (pengirim/subjek/isi), bukan cuma cache lokal. */
+    fun search(label: String, query: String, limit: Int = 50): List<Msg> {
+        connect()
+        try {
+            selectFirst(label)
+            val qq = q(query)
+            val lines = cmd("UID SEARCH OR OR FROM $qq SUBJECT $qq TEXT $qq")
+            val uids = lines.firstOrNull { it.startsWith("* SEARCH") }
+                ?.removePrefix("* SEARCH")?.trim()?.split(Regex("\\s+"))
+                ?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+            if (uids.isEmpty()) return emptyList()
+            val set = uids.takeLast(limit).joinToString(",")
+            val fl = cmd(
+                "UID FETCH $set (UID FLAGS BODYSTRUCTURE " +
+                    "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
+            )
+            return fl.filter { it.contains(" FETCH ") }
+                .mapNotNull { parseMsg(it) }.sortedByDescending { it.uid }
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    /** Lampiran email: ambil raw MIME lalu parse bagian filename. */
+    fun fetchAttachments(label: String, uid: Long): List<Attachment> {
+        connect()
+        try {
+            selectFirst(label)
+            val lines = cmd("UID FETCH $uid (BODY.PEEK[])")
+            val raw = lines.joinToString("\n")
+            val out = mutableListOf<Attachment>()
+            val nameRe = Regex("""filename\*?=(?:"([^"]+)"|([^;\r\n]+))""", RegexOption.IGNORE_CASE)
+            var idx = 0
+            while (true) {
+                val m = nameRe.find(raw, idx) ?: break
+                val name = decodeMime((m.groupValues[1].ifBlank { m.groupValues[2] }).trim())
+                val headStart = raw.lastIndexOf("\n\n", m.range.first)
+                    .let { if (it < 0) maxOf(0, m.range.first - 2000) else it }
+                val head = raw.substring(headStart, m.range.last)
+                val mime = Regex("""Content-Type:\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(head).lastOrNull()?.groupValues?.get(1) ?: "application/octet-stream"
+                val blank = raw.indexOf("\n\n", m.range.last)
+                if (blank < 0) break
+                var data = raw.substring(blank + 2)
+                val boundary = data.indexOf("\n--")
+                if (boundary >= 0) data = data.substring(0, boundary)
+                data = data.substringBefore("\n)").trim()
+                val bytes = if (head.contains("base64", true)) {
+                    runCatching {
+                        Base64.decode(data.replace(Regex("\\s"), ""), Base64.DEFAULT)
+                    }.getOrNull()
+                } else data.toByteArray(Charsets.ISO_8859_1)
+                if (bytes != null && bytes.isNotEmpty() && bytes.size < 25_000_000)
+                    out.add(Attachment(name.ifBlank { "lampiran" }, mime, bytes))
+                idx = m.range.last + 1
+            }
+            return out.distinctBy { it.name + it.bytes.size }
         } finally { runCatching { cmd("LOGOUT") } }
     }
 
@@ -250,7 +316,8 @@ fun shortDate(d: String): String {
 }
 
 /** Kirim via SMTP SSL 465 AUTH LOGIN. */
-fun smtpSend(acc: Account, to: String, subject: String, body: String) {
+fun smtpSend(acc: Account, to: String, subject: String, body: String,
+             attachments: List<Attachment> = emptyList()) {
     val sock = SSLSocketFactory.getDefault().createSocket()
     sock.connect(java.net.InetSocketAddress(acc.smtpHost, 465), 15000)
     sock.soTimeout = 30000
@@ -284,8 +351,24 @@ fun smtpSend(acc: Account, to: String, subject: String, body: String) {
         append("From: ${acc.name} <${acc.email}>\r\n")
         append("To: $to\r\n")
         append("Subject: $subject\r\n")
-        append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n")
-        append(body.replace("\n", "\r\n"))
+        append("MIME-Version: 1.0\r\n")
+        if (attachments.isEmpty()) {
+            append("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+            append(body.replace("\n", "\r\n"))
+        } else {
+            val boundary = "emai-" + System.currentTimeMillis()
+            append("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n")
+            append("--$boundary\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n")
+            append(body.replace("\n", "\r\n") + "\r\n")
+            attachments.forEach { a ->
+                append("--$boundary\r\nContent-Type: ${a.mime}; name=\"${a.name}\"\r\n")
+                append("Content-Disposition: attachment; filename=\"${a.name}\"\r\n")
+                append("Content-Transfer-Encoding: base64\r\n\r\n")
+                append(Base64.encodeToString(a.bytes, Base64.DEFAULT).replace("\n", "\r\n"))
+                append("\r\n")
+            }
+            append("--$boundary--")
+        }
         append("\r\n.\r\n")
     }
     writer.write(msg); writer.flush()
