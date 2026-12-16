@@ -154,6 +154,12 @@ object MailNotif {
  * Koneksi putus -> sambung lagi sesudah 20 detik.
  */
 class MailWatchService : Service() {
+    companion object {
+        /** Buat indikator titik di header: >0 = realtime tersambung. */
+        @Volatile var connectedAccounts = 0
+        @Volatile var serviceRunning = false
+    }
+    private val connectedIds = mutableSetOf<String>()
     @Volatile private var running = false
     @Volatile private var signature = ""
     private var clients = mutableListOf<ImapClient>()
@@ -171,6 +177,7 @@ class MailWatchService : Service() {
             startForeground(9001, notif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(9001, notif)
+        serviceRunning = true
         if (!running) {
             running = true
             Thread { supervise() }.apply { isDaemon = true }.start()
@@ -208,7 +215,13 @@ class MailWatchService : Service() {
                     client.watchInbox(
                         MailNotif.lastUid(this, acc),
                         shouldRun = { running && signature == sig },
-                    ) { fresh ->
+                    , onState = { up ->
+                        synchronized(connectedIds) {
+                            if (up) connectedIds.add(acc.id)
+                            else connectedIds.remove(acc.id)
+                            connectedAccounts = connectedIds.size
+                        }
+                    }) { fresh ->
                         fresh.maxOfOrNull { it.first.uid }?.let {
                             MailNotif.saveLastUid(this, acc, it) }
                         MailNotif.notifyNew(this, acc,
@@ -218,6 +231,10 @@ class MailWatchService : Service() {
                 } catch (_: Exception) {
                     // jaringan/server putus: tunggu lalu sambung lagi
                 } finally {
+                    synchronized(connectedIds) {
+                        connectedIds.remove(acc.id)
+                        connectedAccounts = connectedIds.size
+                    }
                     synchronized(clients) { clients.remove(client) }
                     client.close()
                 }
@@ -239,6 +256,8 @@ class MailWatchService : Service() {
 
     override fun onDestroy() {
         running = false
+        serviceRunning = false
+        synchronized(connectedIds) { connectedIds.clear(); connectedAccounts = 0 }
         stopWatchers()
         super.onDestroy()
     }

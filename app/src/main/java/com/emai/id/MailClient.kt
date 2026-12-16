@@ -202,6 +202,7 @@ class ImapClient(private val acc: Account) {
         initialLastUid: Long,
         shouldRun: () -> Boolean,
         onFresh: (List<Pair<Msg, String>>) -> Unit,
+        onState: (Boolean) -> Unit = {},
     ) {
         connect()
         try {
@@ -219,6 +220,7 @@ class ImapClient(private val acc: Account) {
                     else ""
                 })
             }
+            onState(true) // IDLE tersambung: indikator hijau
             checkFresh() // email yang masuk selagi service mati
             while (shouldRun()) {
                 val t = "A${++tag}"

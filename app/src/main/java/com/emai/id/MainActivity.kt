@@ -237,6 +237,18 @@ fun EmAiApp(activity: MainActivity) {
     }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     var realtime by remember { mutableStateOf(Store.setting(ctx, "realtime", true)) }
+    // Indikator realtime: 0 abu (mati), 1 merah (putus/nyambung), 2 hijau (aktif)
+    var rtState by remember { mutableStateOf(0) }
+    LaunchedEffect(notif, realtime) {
+        while (true) {
+            rtState = when {
+                !notif || !realtime -> 0
+                MailWatchService.connectedAccounts > 0 -> 2
+                else -> 1
+            }
+            delay(1000)
+        }
+    }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx) }
@@ -637,6 +649,12 @@ fun EmAiApp(activity: MainActivity) {
                         )
                         if (loading) CircularProgressIndicator(
                             Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
+                        // Realtime off: titik hilang sama sekali.
+                        if (rtState != 0) Box(
+                            Modifier.size(9.dp).clip(CircleShape).background(
+                                if (rtState == 2) Color(0xFF4ADE80)
+                                else Color(0xFFFF5252))
+                        )
                         Icon(Icons.Filled.Search, "Cari", tint = accent,
                             modifier = Modifier.size(22.dp).clickable { searchOpen = !searchOpen })
                         Box {
