@@ -97,11 +97,19 @@ object GoogleOAuth {
             )
         )
         prefs.edit().clear().apply()
+        // Email asli dari id_token (akun yang dipilih Bos di consent),
+        // bukan cuma email yang diketik di panel.
+        val idEmail = runCatching {
+            val payload = json.optString("id_token").split(".")[1]
+            val decoded = String(Base64.decode(payload,
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
+            JSONObject(decoded).optString("email")
+        }.getOrDefault("")
         val refresh = json.optString("refresh_token")
         if (refresh.isBlank()) throw Exception(
             "Google tidak memberi refresh token. Cabut akses EmAi di myaccount.google.com/permissions lalu coba lagi."
         )
-        return Triple(email, refresh, json.optString("access_token"))
+        return Triple(idEmail.ifBlank { email }, refresh, json.optString("access_token"))
     }
 
     // Cache access token per akun biar tidak refresh tiap koneksi IMAP.

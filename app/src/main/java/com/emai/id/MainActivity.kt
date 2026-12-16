@@ -158,6 +158,7 @@ fun EmAiApp(activity: MainActivity) {
     var drawerOpen by remember { mutableStateOf(false) }
     var sheetOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     var compose by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var ctxMsg by remember { mutableStateOf<Msg?>(null) }
     var ctxAcc by remember { mutableStateOf<Account?>(null) }
@@ -241,34 +242,39 @@ fun EmAiApp(activity: MainActivity) {
         }
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
+    var handledOAuthCode by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(activity.oauthCode.value, activity.oauthError.value) {
         val code = activity.oauthCode.value
         val oerr = activity.oauthError.value
         if (oerr != null) {
             toast = "Login Google dibatalkan/gagal: $oerr"
             activity.oauthError.value = null
-        } else if (code != null) {
-            activity.oauthCode.value = null
+        } else if (code != null && code != handledOAuthCode) {
+            // JANGAN null-kan oauthCode di sini: key LaunchedEffect berubah ->
+            // coroutine tukar token ke-cancel sebelum akun tersimpan.
+            handledOAuthCode = code
             try {
                 val acc = withContext(Dispatchers.IO) {
                     val (email, refresh, _) = GoogleOAuth.exchange(ctx, code)
-                    val a = Account(
+                    Account(
                         id = System.currentTimeMillis().toString(),
                         name = email.substringBefore("@"), email = email, pass = "",
                         refreshToken = refresh,
                     )
-                    ImapClient(a).testLogin()
-                    a
                 }
+                // Simpan + aktifkan DULU, baru sinkron. Akun tidak hilang
+                // walau tes/sinkron IMAP gagal.
                 accounts = (accounts.filter { it.email != acc.email } + acc).toMutableList()
                 Store.saveAccounts(ctx, accounts)
                 activeId = acc.id; Store.setActiveId(ctx, acc.id)
                 addOpen = false; sheetOpen = false; drawerOpen = false
                 folder = "Inbox"
                 toast = "Akun Google tersambung, sinkron…"
-                refresh(acc, "Inbox")
+                refresh(acc, "Inbox", limit = 50)
             } catch (e: Exception) {
                 toast = "Login Google gagal: ${e.message}"
+            } finally {
+                activity.oauthCode.value = null
             }
         }
     }
@@ -456,8 +462,18 @@ fun EmAiApp(activity: MainActivity) {
                             Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
                         Icon(Icons.Filled.Search, "Cari", tint = Txt,
                             modifier = Modifier.size(22.dp).clickable { searchOpen = !searchOpen })
-                        Icon(Icons.Filled.MoreVert, "Pengaturan", tint = Txt,
-                            modifier = Modifier.size(22.dp).clickable { settingsOpen = true })
+                        Box {
+                            Icon(Icons.Filled.MoreVert, "Menu", tint = Txt,
+                                modifier = Modifier.size(22.dp).clickable { menuOpen = true })
+                            DropdownMenu(expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = Panel) {
+                                DropdownMenuItem(text = { Text("Akun", color = Txt) },
+                                    onClick = { menuOpen = false; sheetOpen = true })
+                                DropdownMenuItem(text = { Text("Pengaturan", color = Txt) },
+                                    onClick = { menuOpen = false; settingsOpen = true })
+                            }
+                        }
                     }
                     if (searchOpen) {
                         OutlinedTextField(
@@ -502,7 +518,7 @@ fun EmAiApp(activity: MainActivity) {
                                 modifier = Modifier.align(Alignment.TopCenter))
                         }
                     ) {
-                        val shown = (if (search.isBlank()) msgs else searchResults)
+                        val shown = ((if (search.isBlank()) msgs else searchResults)
                             ?: msgs.filter {
                                 it.from.contains(search, true) ||
                                     it.subject.contains(search, true)
@@ -664,8 +680,8 @@ fun EmAiApp(activity: MainActivity) {
                     ) {
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
                         Column(
-                            Modifier.width(320.dp).clip(FieldShape)
-                                .background(Panel).padding(14.dp)
+                            Modifier.width(240.dp).clip(FieldShape)
+                                .background(Panel).padding(10.dp)
                         ) {
                             val menu = listOf(
                                 Triple("Spam", Icons.Filled.Warning, null as String?),
@@ -687,7 +703,7 @@ fun EmAiApp(activity: MainActivity) {
                                             contentAlignment = Alignment.Center
                                         ) {
                                           Box(
-                                            Modifier.size(width = 64.dp, height = 44.dp)
+                                            Modifier.size(width = 56.dp, height = 40.dp)
                                                 .clip(RoundedCornerShape(99.dp))
                                                 .background(if (on) accent else Color.Transparent),
                                             contentAlignment = Alignment.Center
@@ -708,35 +724,6 @@ fun EmAiApp(activity: MainActivity) {
                                     }
                                 }
                             }
-                        }
-                        // Panel email kecil di bawah menu
-                        Row(
-                            Modifier.width(320.dp).clip(FieldShape)
-                                .background(Panel)
-                                .clickable { sheetOpen = true }
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val initials = (active?.name ?: "?").take(2).uppercase()
-                            Box(
-                                Modifier.size(46.dp).clip(CircleShape)
-                                    .border(2.dp, accent, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(initials, color = accent, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(active?.name ?: "Belum ada akun", color = Txt,
-                                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(active?.email ?: "Klik + buat tambah", color = Muted,
-                                    fontSize = 13.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.Filled.KeyboardArrowUp, null, tint = Muted,
-                                modifier = Modifier.size(26.dp))
                         }
                     }
                 }
