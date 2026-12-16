@@ -73,7 +73,7 @@ import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
 val Bg0 = Color(0xFF1A1726); val Panel0 = Color(0xFF262138)
-val Cell0 = Color(0xFF332D4D); val Txt0 = Color(0xFFECE9F7)
+val Cell0 = Color(0xFF2B2542); val Txt0 = Color(0xFFECE9F7)
 val Muted0 = Color(0xFFA79FC4); val Accent0 = Color(0xFFB7A6FF)
 var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
 var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
@@ -83,8 +83,13 @@ var Muted by mutableStateOf(Muted0); var AccentCur by mutableStateOf(Accent0)
 fun applyDynamic(ctx: Context, on: Boolean): Color {
     if (on && Build.VERSION.SDK_INT >= 31) {
         val sc = dynamicDarkColorScheme(ctx)
-        Bg = sc.background; Panel = sc.surfaceVariant; Cell = sc.secondaryContainer
-        Txt = sc.onSurface; Muted = sc.onSurfaceVariant; AccentCur = sc.primary
+        // Panel kedua cuma sedikit lebih terang dari background (adem Salt),
+        // BUKAN surfaceVariant/secondaryContainer Material You yang abu terang.
+        Bg = sc.background
+        AccentCur = sc.primary
+        Panel = androidx.compose.ui.graphics.lerp(Bg, AccentCur, 0.07f)
+        Cell = androidx.compose.ui.graphics.lerp(Bg, AccentCur, 0.13f)
+        Txt = sc.onSurface; Muted = sc.onSurfaceVariant
     } else {
         Bg = Bg0; Panel = Panel0; Cell = Cell0; Txt = Txt0; Muted = Muted0
         AccentCur = Accent0
@@ -105,7 +110,14 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleOAuthIntent(intent)
-        setContent { EmAiApp(this) }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Accent0, onPrimary = Bg0, background = Bg0,
+                surface = Panel0, onSurface = Txt0,
+                surfaceVariant = Panel0, onSurfaceVariant = Muted0,
+                secondaryContainer = Cell0, onSecondaryContainer = Txt0,
+            )) { EmAiApp(this@MainActivity) }
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -1247,7 +1259,10 @@ fun SettingRow(icon: ImageVector, title: String, sub: String?,
             Text(title, color = Txt, fontSize = 14.sp)
             if (sub != null) Text(sub, color = Muted, fontSize = 12.sp)
         }
-        Switch(value, onChange)
+        Switch(value, onChange, colors = SwitchDefaults.colors(
+            checkedTrackColor = accent, checkedThumbColor = Bg,
+            uncheckedTrackColor = Cell, uncheckedThumbColor = Muted,
+            uncheckedBorderColor = Muted.copy(alpha = 0.5f)))
     }
 }
 
