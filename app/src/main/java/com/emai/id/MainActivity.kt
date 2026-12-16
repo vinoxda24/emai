@@ -1045,10 +1045,11 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        // Kolom banyak panel dilebarin biar nama ngga kepotong
-                        // (6 kolom = 384dp, tiap sel ~60dp cukup buat vinoxda.22).
+                        // Lebar panel presisi per kolom, nama ngga kepotong:
+                        // 3=264, 4=288, 5=332, 6=396dp (tiap sel >=59dp,
+                        // cukup buat vinoxda.22 di 9.5sp).
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
-                            .width(maxOf(192 + accCols * 24, accCols * 64).dp)
+                            .width(maxOf(192 + accCols * 24, 12 + accCols * 64).dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
                         Column {
