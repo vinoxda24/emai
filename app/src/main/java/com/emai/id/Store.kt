@@ -198,7 +198,7 @@ object Backup {
         val backupList = prefsJson.optJSONObject("emai_accounts")
             ?.optJSONObject("list")?.optString("value") ?: "[]"
         val backupArr = JSONArray(backupList)
-        val merged = loadAccounts(ctx).filter { it.id !in ids }.toMutableList()
+        val merged = Store.loadAccounts(ctx).filter { it.id !in ids }.toMutableList()
         for (i in 0 until backupArr.length()) {
             val o = backupArr.getJSONObject(i)
             if (o.optString("id") in ids) merged.add(
@@ -207,10 +207,10 @@ object Backup {
                     o.optString("smtp", "smtp.gmail.com"), o.optBoolean("notif", true),
                     o.optString("refreshToken")))
         }
-        saveAccounts(ctx, merged)
+        Store.saveAccounts(ctx, merged)
         // Cache pesan akun pilihan saja
         prefsJson.optJSONObject("emai_cache")?.let { cache ->
-            val editor = prefs(ctx, "emai_cache").edit()
+            val editor = ctx.getSharedPreferences("emai_cache", Context.MODE_PRIVATE).edit()
             cache.keys().forEach { k ->
                 if (ids.any { k.startsWith("$it|") }) {
                     val e = cache.getJSONObject(k)
@@ -220,8 +220,8 @@ object Backup {
             }
             editor.apply()
         }
-        if (merged.isNotEmpty() && merged.none { it.id == activeId(ctx) })
-            setActiveId(ctx, merged.first().id)
+        if (merged.isNotEmpty() && merged.none { it.id == Store.activeId(ctx) })
+            Store.setActiveId(ctx, merged.first().id)
         return true
     }
 }
