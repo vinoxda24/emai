@@ -21,8 +21,8 @@ android {
         applicationId = "com.emai.id"
         minSdk = 26
         targetSdk = 34
-        versionCode = 38
-        versionName = "0.1.37"
+        versionCode = 39
+        versionName = "0.1.38"
     }
 
     signingConfigs {
@@ -65,6 +65,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    // FCM wake (Push.kt): tanpa google-services.json Firebase
+    // tidak terinisialisasi dan app jalan polling lokal seperti
+    // sebelumnya; plugin google-services baru dipasang sesudah
+    // Bos bikin Firebase project.
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

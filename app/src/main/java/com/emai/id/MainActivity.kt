@@ -252,7 +252,7 @@ fun EmAiApp(activity: MainActivity) {
     }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx) }
+    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx); PushWake.refreshToken(ctx) }
 
     var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
     var activeId by remember { mutableStateOf(Store.activeId(ctx)) }
@@ -1592,6 +1592,11 @@ fun SettingsScreen(
                 // latar sudah diizinkan: autostart Phone Master +
                 // kunci di recent yang menentukan. Dua tombol ini
                 // membuka tempatnya langsung.
+                // Status push FCM jujur: belum aktif sampai Firebase
+                // Bos dipasang (google-services.json).
+                Text(PushWake.statusText(settingsCtx),
+                    color = Muted, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp))
                 Text("TECNO: nyalakan EmAil di Auto-start, lalu kunci " +
                     "EmAil di recent (gembok) biar OTP muncul tanpa " +
                     "buka app.",

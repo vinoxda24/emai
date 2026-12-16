@@ -346,6 +346,7 @@ class MailWatchService : Service() {
     @Volatile private var pollRunning = false
     @Volatile private var superviseRunning = false
     @Volatile private var pollAliveAt = 0L  // elapsedRealtime siklus terakhir
+    @Volatile private var skipPollDelay = false // FCM wake: poll langsung
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -380,6 +381,8 @@ class MailWatchService : Service() {
             ensureThreads()
             scheduleCombinedAlarm()
         }
+        if (intent?.getBooleanExtra("pushWake", false) == true)
+            skipPollDelay = true
         if (intent?.getBooleanExtra("wake", false) == true) handleWake()
         return START_STICKY
     }
@@ -1039,7 +1042,10 @@ class MailWatchService : Service() {
         // Cek awal cepat: dulu nunggu 10 detik, bubble terasa baru
         // muncul pas app dibuka.
         var slept = 0
-        while (running && slept < 2_000) { Thread.sleep(500); slept += 500 }
+        while (running && slept < 2_000 && !skipPollDelay) {
+            Thread.sleep(500); slept += 500
+        }
+        skipPollDelay = false
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()

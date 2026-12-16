@@ -43,6 +43,13 @@
                 <data android:scheme="com.emai.id" android:path="/oauth2redirect" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".FcmWakeService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <receiver android:name=".CopyOtpReceiver" android:exported="false" />
         <receiver android:name=".WakeReceiver" android:exported="false" />
         <service
