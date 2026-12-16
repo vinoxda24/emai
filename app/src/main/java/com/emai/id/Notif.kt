@@ -993,28 +993,41 @@ class MailWatchService : Service() {
                 acc.email.endsWith("@gmail.com", true) ||
                 acc.email.endsWith("@googlemail.com", true))
 
+    // Poll yang lagi jalan per akun: siklus berikut tidak menumpuk
+    // tugas akun yang sama di antrean pool.
+    private val pollInFlight =
+        java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun pollLoop() {
-        // Beri IDLE kesempatan cek awal dulu.
+        // Cek awal cepat: dulu nunggu 10 detik, bubble terasa baru
+        // muncul pas app dibuka.
         var slept = 0
-        while (running && slept < 10_000) { Thread.sleep(1000); slept += 1000 }
+        while (running && slept < 2_000) { Thread.sleep(500); slept += 500 }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
-            nextPollDue = cycleStart + 20_000
+            // Alarm watchdog 45 detik saja (bangunkan CPU dari Doze,
+            // thread loop di bawah yang jalan tiap 5 detik); exact
+            // alarm tiap 5 detik boros dan bisa ditolak sistem.
+            nextPollDue = cycleStart + 45_000
             scheduleCombinedAlarm()
             if (networkUp) {
                 val all = accounts().filter {
                     !synchronized(authStopped) { it.id in authStopped }
                 }
-                // Batasan bersamaan: aktif + 3 giliran per siklus,
-                // sisanya standby (status jujur di Pengaturan).
+                // Batasan bersamaan tetap maks 4 (aktif + 3 giliran),
+                // tapi siklus 5 detik: 14 akun semua kepolling dalam
+                // ±20 detik. Dulu siklus 20 detik x rotasi 4 akun =
+                // akun non-aktif nunggu ±80 detik, OTP telat muncul
+                // (bukti HP Bos v0.1.31: kirim 17:08:50, bubble
+                // baru 17:10:11 pas app dibuka).
                 val list = realtimeSelection(all, pollOffset)
                 pollOffset += maxRealtime - 1
                 all.filter { it !in list }.forEach {
                     updateStatus(it, "standby giliran")
                 }
-                val latch = java.util.concurrent.CountDownLatch(list.size)
                 list.forEach { acc ->
+                    if (!pollInFlight.add(acc.id)) return@forEach
                     pool.execute {
                         try {
                             if (isGmailOAuth(acc)) gmailApiPoll(acc)
@@ -1022,18 +1035,16 @@ class MailWatchService : Service() {
                         } catch (_: Exception) {
                             // Sudah dicatat per akun di dalam poll.
                         } finally {
-                            latch.countDown()
+                            pollInFlight.remove(acc.id)
                         }
                     }
                 }
-                // Siklus tidak boleh nyangkut selamanya di satu akun.
-                runCatching {
-                    latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
-                }
+                // Tidak nunggu latch: satu akun lambat tidak boleh
+                // menahan rotasi akun lain.
             }
             var s = SystemClock.elapsedRealtime() - cycleStart
-            while (running && s < 20_000) {
-                Thread.sleep(minOf(1000L, 20_000 - s))
+            while (running && s < 5_000) {
+                Thread.sleep(minOf(500L, 5_000 - s))
                 s = SystemClock.elapsedRealtime() - cycleStart
             }
         }
@@ -1299,6 +1310,40 @@ class MailWatchService : Service() {
         synchronized(threads) { threads.clear() }
     }
 
+    /** App ditutup dari recent: service tetap jalan, plus alarm
+     *  jaga-jaga kalau TECNO membunuh prosesnya. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (Store.setting(this, "notif", true) &&
+            Store.setting(this, "realtime", true)) {
+            scheduleRestartAlarm(15_000)
+            runCatching {
+                ContextCompat.startForegroundService(
+                    this, Intent(this, MailWatchService::class.java))
+            }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    /** Alarm bangun buat menghidupkan lagi service yang dibunuh
+     *  sistem, tanpa Bos harus buka app dulu. */
+    private fun scheduleRestartAlarm(delayMs: Long) {
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = wakePendingIntent()
+        val at = SystemClock.elapsedRealtime() + delayMs
+        val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        runCatching {
+            if (exact) am.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            else am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+        }.onFailure {
+            runCatching {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            }
+        }
+    }
+
     override fun onDestroy() {
         running = false
         serviceRunning = false
@@ -1316,6 +1361,11 @@ class MailWatchService : Service() {
         }
         synchronized(connectedIds) { connectedIds.clear(); connectedAccounts = 0 }
         stopWatchers()
+        // Dibunuh sistem padahal realtime masih on: hidupkan lagi
+        // via alarm 30 detik. Saklar off = berhenti beneran.
+        if (Store.setting(this, "notif", true) &&
+            Store.setting(this, "realtime", true))
+            scheduleRestartAlarm(30_000)
         super.onDestroy()
     }
 }
@@ -1335,6 +1385,9 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         if (!Store.setting(ctx, "notif", true)) return Result.success()
+        // Service mati dibunuh sistem: coba hidupkan lagi dari sini,
+        // jangan nunggu Bos buka app.
+        MailNotif.schedule(ctx)
         var anyFail = false
         val activeId = Store.activeId(ctx)
         val activeMail = Store.loadAccounts(ctx)
@@ -1520,19 +1573,43 @@ object OtpBubble {
                 val d = app.resources.displayMetrics.density
                 // Bubble lingkaran pakai gambar mail (icon app), kode di
                 // bawahnya, klik di mana saja = salin kode.
+                // Icon dikecilin atas permintaan Bos (72 -> 48dp).
                 val img = android.widget.ImageView(app).apply {
                     if (circle != null) setImageBitmap(circle)
                     layoutParams = android.widget.LinearLayout.LayoutParams(
-                        (72 * d).toInt(), (72 * d).toInt())
+                        (48 * d).toInt(), (48 * d).toInt())
                 }
+                // Kode penuh 6-8 digit satu baris: dulu "OTP 492817"
+                // di box sempit ke-wrap jadi tampil "4928" saja.
+                // Lebar tetap 180dp + auto-size, tidak kepotong.
                 val tv = android.widget.TextView(app).apply {
-                    text = "OTP $code\nketuk buat salin"
-                    textSize = 16f
+                    text = code
+                    textSize = 30f
+                    setAutoSizeTextTypeUniformWithConfiguration(
+                        18, 30, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP)
+                    maxLines = 1
+                    setSingleLine(true)
+                    includeFontPadding = false
                     setTextColor(0xFF171423.toInt())
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     gravity = android.view.Gravity.CENTER
-                    setPadding((16 * d).toInt(), (8 * d).toInt(),
-                        (16 * d).toInt(), (10 * d).toInt())
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        (180 * d).toInt(),
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                    setPadding((8 * d).toInt(), (6 * d).toInt(),
+                        (8 * d).toInt(), 0)
+                }
+                val hint = android.widget.TextView(app).apply {
+                    text = "OTP • ketuk buat salin"
+                    textSize = 12f
+                    maxLines = 1
+                    setSingleLine(true)
+                    includeFontPadding = false
+                    setTextColor(0xFF171423.toInt())
+                    gravity = android.view.Gravity.CENTER
+                    setPadding((8 * d).toInt(), (2 * d).toInt(),
+                        (8 * d).toInt(), (8 * d).toInt())
                 }
                 val box = android.widget.LinearLayout(app).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
@@ -1544,7 +1621,8 @@ object OtpBubble {
                         setColor(0xFFB7A6FF.toInt())
                     }
                     elevation = 12 * d
-                    addView(img); addView(tv)
+                    minimumWidth = (196 * d).toInt()
+                    addView(img); addView(tv); addView(hint)
                     setOnClickListener {
                         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
