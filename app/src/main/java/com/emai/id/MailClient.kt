@@ -51,30 +51,52 @@ object Folders {
         map.firstOrNull { it.first == label }?.second ?: listOf(label)
 }
 
-/** Klien IMAP minimal (SSL 993): LOGIN, SELECT, FETCH header, STORE, COPY, EXPUNGE. */
+/** Login ditolak server / refresh token mati: jangan retry, minta login ulang. */
+class AuthException(msg: String) : Exception(msg)
+
+fun isAuthError(e: Throwable): Boolean {
+    if (e is AuthException) return true
+    val m = e.message ?: return false
+    return Regex(
+        "(?i)invalid_grant|authenticationfailed|auth.*fail|login failed|" +
+            "invalid credentials|\\bNO \\[AUTH|username and password not accepted"
+    ).containsMatchIn(m)
+}
+
+/** Klien IMAP minimal (SSL 993): LOGIN, SELECT, FETCH header, STORE, COPY, EXPUNGE, IDLE. */
 class ImapClient(private val acc: Account) {
     private var input: BufferedInputStream? = null
     private var writer: OutputStreamWriter? = null
     private var tag = 0
     @Volatile private var sock: java.net.Socket? = null
+    /** Jumlah pesan folder terpilih, diperbarui SELECT/EXISTS/NOOP. */
+    @Volatile var existsCount = 0
+        private set
+    @Volatile private var idleTag: String? = null
+    @Volatile var doneSentAt = 0L
+        private set
 
     fun close() { runCatching { sock?.close() } }
 
     // Baca per byte: ukuran literal IMAP {n} itu BYTE, bukan char.
     // Baca pakai Reader char bikin body ber-UTF-8 (emoji/aksen) nyangkut
     // nunggu char yang ngga pernah datang -> isi email ngga kebaca.
+    // Buffer baris dipertahankan antar timeout: read IDLE yang timeout
+    // di tengah baris tidak membuang byte yang sudah terbaca.
+    private val lineBuf = ByteArrayOutputStream()
     private fun readLine(): String {
-        val out = ByteArrayOutputStream()
         while (true) {
             val b = input!!.read()
             if (b < 0) {
-                if (out.size() == 0) throw Exception("Koneksi IMAP putus")
+                if (lineBuf.size() == 0) throw Exception("Koneksi IMAP putus")
                 break
             }
             if (b == '\n'.code) break
-            out.write(b)
+            lineBuf.write(b)
         }
-        return out.toString(Charsets.UTF_8.name()).trimEnd('\r')
+        val s = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+        lineBuf.reset()
+        return s
     }
 
     private fun readLiteral(n: Int): String {
@@ -100,10 +122,20 @@ class ImapClient(private val acc: Account) {
             // Access token cache bisa basi/dicabut: buang cache, refresh,
             // sambung ulang sekali. Tanpa ini watcher abort berulang
             // dengan token mati padahal refresh token masih hidup.
-            if (acc.refreshToken.isBlank()) throw e
+            if (acc.refreshToken.isBlank()) {
+                if (isAuthError(e)) throw AuthException(e.message ?: "Login ditolak")
+                throw e
+            }
             close()
             GoogleOAuth.invalidate(acc)
-            connectOnce()
+            try {
+                connectOnce()
+            } catch (e2: Exception) {
+                // Sudah refresh token segar tapi tetap ditolak /
+                // invalid_grant: AUTH berhenti total, login ulang.
+                if (isAuthError(e2)) throw AuthException(e2.message ?: "Login ditolak")
+                throw e2
+            }
         }
     }
 
@@ -169,6 +201,8 @@ class ImapClient(private val acc: Account) {
                 if (!line.startsWith("$t OK")) throw Exception(line.removePrefix("$t ").take(160))
                 break
             }
+            Regex("""\* (\d+) EXISTS""").find(line)?.groupValues?.get(1)
+                ?.toIntOrNull()?.let { existsCount = it }
             out.add(line)
         }
         return out
@@ -182,6 +216,7 @@ class ImapClient(private val acc: Account) {
                 val exists = lines.firstNotNullOfOrNull {
                     Regex("""\* (\d+) EXISTS""").find(it)?.groupValues?.get(1)?.toIntOrNull()
                 } ?: 0
+                existsCount = exists
                 return name to exists
             } catch (e: Exception) { lastErr = e }
         }
@@ -207,18 +242,95 @@ class ImapClient(private val acc: Account) {
             .mapNotNull { parseMsg(it) }.newestFirst()
     }
 
+    /** Buka koneksi + SELECT INBOX, koneksi dibiarkan hidup buat IDLE. */
+    fun openInbox() {
+        connect()
+        selectFirst("Inbox")
+    }
+
+    /**
+     * Masuk IDLE (INBOX harus sudah terpilih). Menunggu continuation
+     * "+"; untagged yang datang duluan dicatat (EXISTS). Tagged
+     * NO/BAD = IDLE tidak didukung/ditolak -> exception.
+     */
+    fun startIdle() {
+        val t = "A${++tag}"
+        idleTag = t
+        doneSentAt = 0L
+        writer!!.write("$t IDLE\r\n"); writer!!.flush()
+        sock?.soTimeout = 20000
+        while (true) {
+            val line = readLine()
+            when {
+                line.startsWith("+") -> return
+                line.startsWith("* BYE", true) ->
+                    throw Exception(line.removePrefix("* ").take(160))
+                line.startsWith("* ") -> noteUntagged(line)
+                line.startsWith("$t ") ->
+                    throw Exception(line.removePrefix("$t ").take(160))
+            }
+        }
+    }
+
+    private fun noteUntagged(line: String) {
+        Regex("""\* (\d+) EXISTS""").find(line)?.groupValues?.get(1)
+            ?.toIntOrNull()?.let { existsCount = it }
+    }
+
+    /**
+     * Baca satu baris untagged selama IDLE. Timeout -> null (bukan
+     * error; pemanggil mengecek flag alarm/jaringan/oauth). Baris
+     * tagged penutup IDLE (sesudah DONE) dikembalikan apa adanya.
+     * BYE/EOF/abort -> exception (koneksi mati).
+     */
+    fun readIdleLine(timeoutMs: Int): String? {
+        sock?.soTimeout = timeoutMs
+        val line = try {
+            readLine()
+        } catch (_: java.net.SocketTimeoutException) {
+            return null
+        }
+        if (line.startsWith("* BYE", true))
+            throw Exception(line.removePrefix("* ").take(160))
+        noteUntagged(line)
+        return line
+    }
+
+    fun isIdleDoneLine(line: String): Boolean {
+        val t = idleTag ?: return false
+        return line.startsWith("$t ")
+    }
+
+    fun idleDoneOk(line: String): Boolean {
+        val t = idleTag ?: return false
+        return line.startsWith("$t OK")
+    }
+
+    /**
+     * Kirim DONE buat keluar IDLE. Aman dipanggil dari thread lain
+     * (alarm wakeup) selagi thread watcher blocking di read: server
+     * membalas tagged OK dan reader yang menyelesaikannya. Gagal
+     * tulis = jalur mati, socket ditutup biar reader bangun error.
+     */
+    @Synchronized
+    fun sendDone() {
+        if (idleTag == null || doneSentAt != 0L) return
+        doneSentAt = System.currentTimeMillis()
+        try {
+            writer!!.write("DONE\r\n"); writer!!.flush()
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
+
+    fun clearIdle() { idleTag = null; doneSentAt = 0L }
+
     /**
      * Cek INBOX sekali jalan (koneksi singkat): connect, SELECT,
      * ambil 20 header terbaru, laporkan yang UID-nya di atas
-     * initialLastUid, tutup. Dipanggil berkala (20 detik) oleh
-     * foreground service.
-     *
-     * Kenapa bukan IDLE: di HP Bos (TECNO) socket IDLE yang diam
-     * di-abort sistem/NAT ("Software caused connection abort")
-     * berulang-ulang, watcher tidak pernah tersambung, OTP tidak
-     * kedeteksi sama sekali (v0.1.24-v0.1.27). Koneksi singkat
-     * adalah jalur yang sama dengan sinkron inbox UI yang terbukti
-     * jalan di HP Bos. Delay OTP maks ~20 detik + waktu fetch.
+     * initialLastUid, tutup. Jalur cadangan polling 20 detik bila
+     * IDLE gagal (socket diam di-abort TECNO/NAT, v0.1.24-v0.1.27).
      */
     fun pollInbox(
         initialLastUid: Long,
@@ -227,8 +339,25 @@ class ImapClient(private val acc: Account) {
     ) {
         connect()
         try {
-            val (_, exists) = selectFirst("Inbox")
-            val msgs = fetchLatest(exists, 20)
+            selectFirst("Inbox")
+            checkFreshInbox(initialLastUid, onBaseline, onFresh)
+        } finally { close() }
+    }
+
+    /**
+     * Laporkan email UID di atas initialLastUid; INBOX harus sudah
+     * terpilih (dipakai polling maupun sesudah IDLE DONE). NOOP dulu
+     * biar EXISTS segar sesudah IDLE lama.
+     */
+    fun checkFreshInbox(
+        initialLastUid: Long,
+        onBaseline: (Long) -> Unit = {},
+        onFresh: (List<Pair<Msg, String>>) -> Unit,
+    ) {
+        sock?.soTimeout = 30000
+        cmd("NOOP")
+        run {
+            val msgs = fetchLatest(existsCount, 20)
             val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
             val now = System.currentTimeMillis()
             if (initialLastUid == 0L) {
@@ -264,7 +393,7 @@ class ImapClient(private val acc: Account) {
             // lastUid maju hanya sesudah onFresh sukses (di pemanggil
             // via onBaseline di bawah ini sesudah onFresh kembali).
             if (maxUid > initialLastUid) onBaseline(maxUid)
-        } finally { close() }
+        }
     }
 
     private fun parseMsg(line: String): Msg? {

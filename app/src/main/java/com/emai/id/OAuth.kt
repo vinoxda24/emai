@@ -136,6 +136,22 @@ object GoogleOAuth {
     @Synchronized
     fun invalidate(acc: Account) { cache.remove(acc.id) }
 
+    /** Epoch ms access token cache kedaluwarsa (0 bila belum ada cache). */
+    @Synchronized
+    fun tokenExpiry(acc: Account): Long = cache[acc.id]?.second ?: 0L
+
+    /**
+     * Refresh proaktif: sesi IMAP OAuth Gmail hidup hanya selama
+     * access token (±1 jam) lalu server memutus TCP. Panggil ±55
+     * menit / <5 menit sebelum expiry, di wake yang sama dengan
+     * re-IDLE, lalu reconnect token segar. invalid_grant -> caller
+     * berhenti AUTH dan minta login ulang.
+     */
+    fun refreshNow(acc: Account): String {
+        invalidate(acc)
+        return accessToken(acc)
+    }
+
     fun xoauth2(acc: Account): String {
         val raw = "user=${acc.email}\u0001auth=Bearer ${accessToken(acc)}\u0001\u0001"
         return Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)

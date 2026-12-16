@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <application
         android:allowBackup="true"
         android:hardwareAccelerated="true"
@@ -34,6 +37,7 @@
             </intent-filter>
         </activity>
         <receiver android:name=".CopyOtpReceiver" android:exported="false" />
+        <receiver android:name=".WakeReceiver" android:exported="false" />
         <service
             android:name=".MailWatchService"
             android:exported="false"

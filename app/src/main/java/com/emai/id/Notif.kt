@@ -1,5 +1,6 @@
 package com.emai.id
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,8 +10,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -24,11 +30,13 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
 /**
- * Notifikasi email masuk: foreground service polling IMAP 20 detik
- * per akun (semua akun yang notifikasinya hidup), koneksi singkat
- * tiap siklus. IDLE ditinggalkan: socket diam di-abort TECNO/NAT.
- * WorkManager 15 menit tetap jalan sebagai cadangan bila service dimatikan
- * sistem/TECNO battery saver.
+ * Notifikasi email masuk: foreground service IMAP IDLE per akun
+ * (INBOX saja), timer dari alarm wakeup gabungan + keepalive
+ * adaptif per jaringan (pola studi Plico, kode sendiri). IDLE
+ * lama abort karena timer in-process membeku saat Doze dan socket
+ * diam di-abort TECNO/NAT. Polling 20 detik koneksi singkat tetap
+ * cadangan selama IDLE gagal/backoff. WorkManager 15 menit
+ * cadangan terakhir bila service dimatikan sistem.
  * Kode OTP langsung tampil di judul notifikasi + tombol Salin kode.
  */
 object MailNotif {
@@ -165,10 +173,90 @@ object MailNotif {
 }
 
 /**
- * Foreground service pemantau email semua akun (polling 20 detik).
- * Supervisor mengecek daftar akun tiap 15 detik: akun
- * ditambah/dihapus/notifikasi per akun diubah -> watcher dibangun
- * ulang tanpa perlu restart app.
+ * Keepalive IDLE adaptif per akun+jaringan (pola studi Plico):
+ * Gmail mulai 9 menit (Gmail memutus IDLE ±10 menit), server lain
+ * 15 menit. Sukses 3x berturut -> +2 menit (maks 28, RFC re-IDLE
+ * <=29 menit). Gagal -> -2 menit (min 5) + terkunci 24 jam tidak
+ * boleh naik; server menutup IDLE umur >=5 menit -> interval
+ * dibatasi umur-1 menit. Kegagalan jaringan lain tidak menghukum
+ * interval jaringan ini (kunci per jaringan).
+ */
+object KeepaliveStore {
+    data class State(val intervalMin: Int, val streak: Int, val lockUntil: Long)
+
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences("emai_keepalive", Context.MODE_PRIVATE)
+
+    private fun key(acc: Account, netKey: String) = "${acc.id}|$netKey"
+
+    fun load(ctx: Context, acc: Account, netKey: String): State {
+        val gmail = acc.imapHost.contains("gmail", true) ||
+            acc.imapHost.contains("google", true)
+        val p = prefs(ctx)
+        val k = key(acc, netKey)
+        return State(
+            intervalMin = p.getInt("$k|i", if (gmail) 9 else 15).coerceIn(5, 28),
+            streak = p.getInt("$k|s", 0),
+            lockUntil = p.getLong("$k|l", 0L),
+        )
+    }
+
+    private fun save(ctx: Context, acc: Account, netKey: String, s: State) {
+        val k = key(acc, netKey)
+        prefs(ctx).edit()
+            .putInt("$k|i", s.intervalMin).putInt("$k|s", s.streak)
+            .putLong("$k|l", s.lockUntil).apply()
+    }
+
+    /** Refresh DONE->OK->IDLE sukses. */
+    fun onSuccess(ctx: Context, acc: Account, netKey: String): State {
+        var s = load(ctx, acc, netKey)
+        val streak = s.streak + 1
+        s = if (streak >= 3) {
+            val up = if (System.currentTimeMillis() > s.lockUntil)
+                minOf(28, s.intervalMin + 2) else s.intervalMin
+            s.copy(intervalMin = up, streak = 0)
+        } else s.copy(streak = streak)
+        save(ctx, acc, netKey, s)
+        return s
+    }
+
+    /** IDLE mati/gagal di jaringan yang sama. ageMin = umur IDLE saat mati. */
+    fun onFailure(ctx: Context, acc: Account, netKey: String, ageMin: Long): State {
+        var s = load(ctx, acc, netKey)
+        var interval = maxOf(5, s.intervalMin - 2)
+        if (ageMin >= 5) interval = minOf(interval, maxOf(5, (ageMin - 1).toInt()))
+        s = s.copy(
+            intervalMin = interval, streak = 0,
+            lockUntil = System.currentTimeMillis() + 24 * 60 * 60 * 1000L,
+        )
+        save(ctx, acc, netKey, s)
+        return s
+    }
+}
+
+/** Alarm wakeup gabungan: membangunkan HP buat keepalive/retry/oauth. */
+class WakeReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        // Wakelock singkat: timer/proses refresh harus jalan sesudah
+        // alarm membangunkan CPU, lepas otomatis via timeout.
+        runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "emai:wake")
+                .acquire(60_000)
+        }
+        MailWatchService.onAlarmWake(ctx)
+    }
+}
+
+/**
+ * Foreground service pemantau email semua akun: satu koneksi IDLE
+ * per akun (INBOX), satu alarm wakeup gabungan buat semua timer
+ * (keepalive adaptif, backoff retry, refresh OAuth ±55 menit) —
+ * delay()/socket timeout membeku saat Doze, alarm yang membangunkan.
+ * Reconnect dari network callback. AUTH berhenti total. IDLE gagal
+ * -> polling 20 detik koneksi singkat selama backoff (cadangan
+ * terbukti v0.1.28). Supervisor mengecek daftar akun tiap 15 detik.
  */
 class MailWatchService : Service() {
     companion object {
@@ -182,12 +270,45 @@ class MailWatchService : Service() {
         /** Bubble lagi tampil: service menahan proses biar overlay
          *  ngga ikut mati pas keluar app (TECNO membunuh proses cache). */
         @Volatile var bubbleHold = false
+        /** Push terdegradasi: optimasi baterai aktif / exact alarm
+         *  ditolak, keepalive bisa meleset. Ditampilkan jujur. */
+        @Volatile var degraded = false
+        @Volatile private var instance: MailWatchService? = null
+
+        fun onAlarmWake(ctx: Context) {
+            val svc = instance
+            if (svc != null) svc.handleWake()
+            else runCatching {
+                ContextCompat.startForegroundService(
+                    ctx, Intent(ctx, MailWatchService::class.java)
+                        .putExtra("wake", true))
+            }
+        }
     }
+
+    private enum class DoneReason { EXISTS, KEEPALIVE, OAUTH, NETWORK }
+
+    private class WatcherState(val acc: Account) {
+        @Volatile var client: ImapClient? = null
+        @Volatile var reason: DoneReason? = null
+        @Volatile var keepaliveDue = 0L   // elapsedRealtime
+        @Volatile var oauthDue = 0L       // elapsedRealtime
+        @Volatile var retryDue = 0L       // elapsedRealtime, backoff
+        @Volatile var netKey = ""
+        @Volatile var idleSince = 0L      // elapsedRealtime
+        @Volatile var failures = 0
+    }
+
     private val connectedIds = mutableSetOf<String>()
+    private val authStopped = mutableSetOf<String>()
+    private val states = mutableMapOf<String, WatcherState>()
     @Volatile private var running = false
     @Volatile private var signature = ""
-    private var clients = mutableListOf<ImapClient>()
+    @Volatile private var reconnectGen = 0
+    @Volatile private var networkUp = true
     private var threads = mutableListOf<Thread>()
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var debounceUntil = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -205,11 +326,23 @@ class MailWatchService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(9001, notif)
         serviceRunning = true
+        instance = this
+        updateDegraded()
         if (watch && !running) {
             running = true
+            registerNetworkCallback()
             Thread { supervise() }.apply { isDaemon = true }.start()
         }
+        if (intent?.getBooleanExtra("wake", false) == true) handleWake()
         return START_STICKY
+    }
+
+    private fun updateDegraded() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val exactOk = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        degraded = !batteryOk || !exactOk
     }
 
     private fun accounts(): List<Account> =
@@ -225,6 +358,8 @@ class MailWatchService : Service() {
             val sig = sigOf(list)
             if (sig != signature) {
                 signature = sig
+                // Login ulang mengubah signature: AUTH stop direset.
+                synchronized(authStopped) { authStopped.clear() }
                 stopWatchers()
                 list.forEach { acc -> startWatcher(acc, sig) }
             }
@@ -233,49 +368,216 @@ class MailWatchService : Service() {
         }
     }
 
-    private fun startWatcher(acc: Account, sig: String) {
-        val t = Thread {
-            // Polling IMAP 20 detik koneksi singkat, BUKAN IDLE:
-            // socket IDLE diam di-abort TECNO/NAT berulang
-            // ("Software caused connection abort" v0.1.24-v0.1.27),
-            // OTP ngga pernah kedeteksi. Koneksi singkat = jalur
-            // sinkron inbox UI yang terbukti jalan di HP Bos.
-            while (running && signature == sig) {
-                val client = ImapClient(acc)
-                synchronized(clients) { clients.add(client) }
-                var ok = false
-                try {
-                    client.pollInbox(
-                        MailNotif.lastUid(this, acc),
-                        onBaseline = { uid ->
-                            MailNotif.saveLastUid(this, acc, uid)
-                        }) { fresh ->
-                        MailNotif.notifyNew(this, acc,
-                            fresh.map { it.first },
-                            fresh.associate { it.first.uid to it.second })
+    // ---- Jaringan ----
+
+    private fun networkKey(): String {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        val net = cm.activeNetwork ?: return "none"
+        val caps = cm.getNetworkCapabilities(net)
+        val transport = when {
+            caps == null -> "?"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+        val lp = cm.getLinkProperties(net)
+        val hash = (lp?.interfaceName ?: "") + "|" +
+            (lp?.dnsServers?.joinToString(",") ?: "") + "|" +
+            (lp?.routes?.joinToString(",") { it.destination.toString() } ?: "")
+        return transport + ":" + hash.hashCode()
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onNetworkBack()
+            override fun onCapabilitiesChanged(
+                network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    onNetworkBack()
+            }
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                if (!blocked) onNetworkBack()
+            }
+            override fun onLost(network: Network) {
+                if (cm.activeNetwork == null) {
+                    networkUp = false
+                    // Jaringan hilang: tutup socket, parkir sampai balik.
+                    synchronized(states) {
+                        states.values.forEach { it.client?.close() }
                     }
-                    ok = true
-                    synchronized(connectedIds) {
-                        connectedIds.add(acc.id)
-                        connectedAccounts = connectedIds.size
-                    }
-                    lastError = ""
-                    lastCheck = System.currentTimeMillis()
-                } catch (e: Exception) {
-                    lastError = e.message?.take(140) ?: e.javaClass.simpleName
-                    synchronized(connectedIds) {
-                        connectedIds.remove(acc.id)
-                        connectedAccounts = connectedIds.size
-                    }
-                } finally {
-                    synchronized(clients) { clients.remove(client) }
-                    client.close()
                 }
-                // Sukses: cek lagi 20 detik. Gagal: coba lagi 5 detik.
-                var slept = 0
-                val wait = if (ok) 20_000 else 5_000
-                while (running && signature == sig && slept < wait) {
-                    Thread.sleep(500); slept += 500
+            }
+        }
+        netCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    private fun onNetworkBack() {
+        val now = SystemClock.elapsedRealtime()
+        if (now < debounceUntil) return
+        debounceUntil = now + 2000 // debounce 2 detik
+        networkUp = true
+        reconnectGen++
+        // Jaringan baru: reset backoff, reconnect sekarang juga.
+        synchronized(states) {
+            states.values.forEach { st ->
+                st.failures = 0
+                st.retryDue = 0
+                if (st.client != null) {
+                    st.reason = DoneReason.NETWORK
+                    runCatching { st.client?.sendDone() }
+                        .onFailure { st.client?.close() }
+                }
+            }
+        }
+    }
+
+    // ---- Alarm gabungan ----
+
+    private fun wakePendingIntent(): PendingIntent =
+        PendingIntent.getBroadcast(
+            this, 9101, Intent(this, WakeReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    /** Satu alarm buat due terdekat semua akun (keepalive/oauth/retry). */
+    @Synchronized
+    private fun scheduleCombinedAlarm() {
+        if (!running) return
+        val now = SystemClock.elapsedRealtime()
+        val dues = synchronized(states) {
+            states.values.flatMap {
+                listOf(it.keepaliveDue, it.oauthDue, it.retryDue)
+            }
+        }.filter { it > now }
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = wakePendingIntent()
+        if (dues.isEmpty()) {
+            runCatching { am.cancel(pi) }
+            return
+        }
+        val at = dues.min()
+        val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+        try {
+            if (exact) am.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            else am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+        } catch (_: SecurityException) {
+            runCatching {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            }
+        }
+        updateDegraded()
+    }
+
+    /** Alarm bangun: DONE ke IDLE yang due-nya lewat, jadwalkan berikutnya. */
+    fun handleWake() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(states) {
+            states.values.forEach { st ->
+                val client = st.client ?: return@forEach
+                val oauthDue = st.oauthDue in 1..now
+                val keepDue = st.keepaliveDue in 1..now
+                if (oauthDue || keepDue) {
+                    st.reason = if (oauthDue) DoneReason.OAUTH
+                        else DoneReason.KEEPALIVE
+                    runCatching { client.sendDone() }
+                        .onFailure { client.close() }
+                }
+            }
+        }
+        scheduleCombinedAlarm()
+    }
+
+    // ---- Watcher per akun ----
+
+    private fun markConnected(acc: Account, ok: Boolean) {
+        synchronized(connectedIds) {
+            if (ok) connectedIds.add(acc.id) else connectedIds.remove(acc.id)
+            connectedAccounts = connectedIds.size
+        }
+        if (ok) {
+            lastError = ""
+            lastCheck = System.currentTimeMillis()
+        }
+    }
+
+    private fun freshHandler(acc: Account):
+            (List<Pair<Msg, String>>) -> Unit = { fresh ->
+        MailNotif.notifyNew(this, acc,
+            fresh.map { it.first },
+            fresh.associate { it.first.uid to it.second })
+    }
+
+    private fun checkFresh(acc: Account, client: ImapClient) {
+        // Wakelock singkat saat memproses data/alarm, lepas di finally.
+        val wl = runCatching {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "emai:check")
+                .apply { acquire(60_000) }
+        }.getOrNull()
+        try {
+            client.checkFreshInbox(
+                MailNotif.lastUid(this, acc),
+                onBaseline = { uid -> MailNotif.saveLastUid(this, acc, uid) },
+                onFresh = freshHandler(acc),
+            )
+        } finally {
+            runCatching { if (wl?.isHeld == true) wl.release() }
+        }
+    }
+
+    private fun startWatcher(acc: Account, sig: String) {
+        val st = WatcherState(acc)
+        synchronized(states) { states[acc.id] = st }
+        val t = Thread {
+            while (running && signature == sig) {
+                if (synchronized(authStopped) { acc.id in authStopped }) {
+                    // AUTH berhenti total sampai login ulang
+                    // (signature berubah -> watcher dibangun ulang).
+                    sleepChunked(5000, sig)
+                    continue
+                }
+                if (!networkUp) {
+                    sleepChunked(2000, sig)
+                    continue
+                }
+                try {
+                    idleSession(acc, st, sig)
+                    // Keluar normal = reconnect segera (oauth/jaringan).
+                } catch (e: AuthException) {
+                    synchronized(authStopped) { authStopped.add(acc.id) }
+                    markConnected(acc, false)
+                    lastError = "Login ditolak ${acc.email}: " +
+                        (e.message?.take(100) ?: "login ulang")
+                    notifyLoginAgain(acc)
+                } catch (e: Exception) {
+                    if (!running || signature != sig) break
+                    lastError = e.message?.take(140) ?: e.javaClass.simpleName
+                    markConnected(acc, false)
+                    // Keepalive dihukum hanya bila jaringan sama
+                    // dengan saat IDLE mulai (bukan Wi-Fi hilang).
+                    if (st.idleSince > 0 && networkUp &&
+                        st.netKey == networkKey()) {
+                        val ageMin = (SystemClock.elapsedRealtime() -
+                            st.idleSince) / 60_000
+                        KeepaliveStore.onFailure(this, acc, st.netKey, ageMin)
+                    }
+                    st.idleSince = 0
+                    backoffWithPolling(acc, st, sig, e)
+                } finally {
+                    st.client?.close()
+                    st.client = null
+                    st.keepaliveDue = 0
+                    st.oauthDue = 0
+                    scheduleCombinedAlarm()
                 }
             }
         }
@@ -284,14 +586,223 @@ class MailWatchService : Service() {
         t.start()
     }
 
+    private fun notifyLoginAgain(acc: Account) {
+        val nm = NotificationManagerCompat.from(this)
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(this, "emai_mail")
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("EmAi: login ulang ${acc.email}")
+            .setContentText("Sesi ditolak server, realtime berhenti")
+            .setContentIntent(open).setAutoCancel(true).build()
+        try { nm.notify(acc.id.hashCode() + 77, n) }
+        catch (_: SecurityException) { }
+    }
+
+    /**
+     * Satu sesi IDLE: connect, cek fresh, IDLE, DONE saat EXISTS /
+     * keepalive due / oauth due / jaringan baru, cek fresh, re-IDLE.
+     * Return normal hanya buat reconnect oauth/jaringan; sisanya
+     * exception ke backoff+polling.
+     */
+    private fun idleSession(acc: Account, st: WatcherState, sig: String) {
+        val client = ImapClient(acc)
+        st.client = client
+        st.netKey = networkKey()
+        val genAtStart = reconnectGen
+        client.openInbox()
+        checkFresh(acc, client)
+        markConnected(acc, true)
+        st.failures = 0 // cek sukses = sehat, backoff reset
+        // Refresh OAuth proaktif ±55 menit / <5 menit sebelum expiry.
+        st.oauthDue = if (acc.refreshToken.isNotBlank()) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val expiry = GoogleOAuth.tokenExpiry(acc)
+            val byExpiry = if (expiry > 0)
+                nowElapsed + maxOf(60_000L,
+                    expiry - System.currentTimeMillis() - 5 * 60_000L)
+            else Long.MAX_VALUE
+            minOf(nowElapsed + 55 * 60_000L, byExpiry)
+        } else 0L
+
+        while (running && signature == sig) {
+            val intervalMin = KeepaliveStore.load(this, acc, st.netKey)
+                .intervalMin
+            st.reason = null
+            client.startIdle()
+            st.idleSince = SystemClock.elapsedRealtime()
+            st.keepaliveDue = st.idleSince + intervalMin * 60_000L
+            scheduleCombinedAlarm()
+
+            var doneLine: String? = null
+            while (running && signature == sig) {
+                val line = client.readIdleLine(5000)
+                val now = SystemClock.elapsedRealtime()
+                if (line != null && client.isIdleDoneLine(line)) {
+                    doneLine = line
+                    break
+                }
+                if (line != null && line.contains(" EXISTS")) {
+                    // Email baru: keluar IDLE, cek, masuk lagi.
+                    if (st.reason == null) st.reason = DoneReason.EXISTS
+                    runCatching { client.sendDone() }
+                        .onFailure { throw it }
+                }
+                if (client.doneSentAt > 0 &&
+                    System.currentTimeMillis() - client.doneSentAt > 20_000)
+                    throw Exception("IDLE DONE tidak dibalas server")
+                if (reconnectGen != genAtStart || !networkUp) {
+                    if (st.reason == null) st.reason = DoneReason.NETWORK
+                    runCatching { client.sendDone() }
+                    if (client.doneSentAt == 0L) return
+                }
+                // Alarm terdegradasi/meleset: fallback due lewat +60 dtk.
+                if (st.oauthDue in 1..(now - 60_000) && st.reason == null) {
+                    st.reason = DoneReason.OAUTH
+                    runCatching { client.sendDone() }
+                } else if (now > st.keepaliveDue + 60_000 &&
+                    st.reason == null) {
+                    st.reason = DoneReason.KEEPALIVE
+                    runCatching { client.sendDone() }
+                }
+            }
+            if (!running || signature != sig) return
+            val line = doneLine ?: return
+            if (!client.idleDoneOk(line))
+                throw Exception(line.take(140))
+            client.clearIdle()
+            st.keepaliveDue = 0
+            when (st.reason) {
+                DoneReason.OAUTH -> {
+                    // Refresh token segar lalu reconnect; invalid_grant
+                    // jadi AuthException, berhenti total.
+                    try {
+                        GoogleOAuth.refreshNow(acc)
+                    } catch (e: Exception) {
+                        if (isAuthError(e))
+                            throw AuthException(e.message ?: "invalid_grant")
+                        throw e
+                    }
+                    return
+                }
+                DoneReason.NETWORK -> return
+                DoneReason.KEEPALIVE -> {
+                    KeepaliveStore.onSuccess(this, acc, st.netKey)
+                    checkFresh(acc, client)
+                    markConnected(acc, true)
+                }
+                else -> { // EXISTS / null
+                    checkFresh(acc, client)
+                    markConnected(acc, true)
+                }
+            }
+            st.idleSince = 0
+        }
+    }
+
+    /**
+     * Backoff reconnect: 0, 5, 20 dtk in-process, lalu alarm 2, 5,
+     * 15, 30, 60 menit ±20% jitter. Throttled mulai 2 menit, TLS
+     * mulai 15 menit. Selama backoff, polling 20 dtk koneksi
+     * singkat tetap jalan (cadangan OTP terbukti).
+     */
+    private fun backoffWithPolling(
+        acc: Account, st: WatcherState, sig: String, cause: Exception) {
+        val stepsSec = longArrayOf(0, 5, 20, 120, 300, 900, 1800, 3600)
+        var idx = minOf(st.failures, stepsSec.lastIndex)
+        val msg = cause.message ?: ""
+        when {
+            cause is javax.net.ssl.SSLException ->
+                idx = maxOf(idx, 5) // TLS mulai 15 menit
+            Regex("(?i)throttl|too many|rate").containsMatchIn(msg) ->
+                idx = maxOf(idx, 3) // throttled mulai 2 menit
+        }
+        st.failures = idx + 1
+        var waitSec = stepsSec[idx]
+        if (waitSec >= 120) {
+            val jitter = (waitSec * 0.2).toLong()
+            waitSec += (-jitter..jitter).random()
+        }
+        val retryAt = SystemClock.elapsedRealtime() + waitSec * 1000
+        st.retryDue = retryAt
+        scheduleCombinedAlarm()
+        val genAtStart = reconnectGen
+        while (running && signature == sig &&
+            SystemClock.elapsedRealtime() < retryAt) {
+            if (reconnectGen != genAtStart && networkUp) break
+            if (!networkUp) {
+                sleepChunked(2000, sig)
+                continue
+            }
+            var ok = false
+            val client = ImapClient(acc)
+            try {
+                client.pollInbox(
+                    MailNotif.lastUid(this, acc),
+                    onBaseline = { uid ->
+                        MailNotif.saveLastUid(this, acc, uid)
+                    },
+                    onFresh = freshHandler(acc),
+                )
+                ok = true
+                markConnected(acc, true)
+                st.failures = 0 // poll sukses = sehat
+            } catch (e: AuthException) {
+                synchronized(authStopped) { authStopped.add(acc.id) }
+                markConnected(acc, false)
+                lastError = "Login ditolak ${acc.email}: " +
+                    (e.message?.take(100) ?: "login ulang")
+                notifyLoginAgain(acc)
+                st.retryDue = 0
+                scheduleCombinedAlarm()
+                return
+            } catch (e: Exception) {
+                lastError = e.message?.take(140) ?: e.javaClass.simpleName
+                markConnected(acc, false)
+            } finally {
+                client.close()
+            }
+            val remain = retryAt - SystemClock.elapsedRealtime()
+            if (remain <= 0) break
+            sleepChunked(minOf(if (ok) 20_000L else 5_000L, remain), sig)
+        }
+        st.retryDue = 0
+        scheduleCombinedAlarm()
+    }
+
+    private fun sleepChunked(ms: Long, sig: String) {
+        var slept = 0L
+        while (running && signature == sig && slept < ms) {
+            val step = minOf(500L, ms - slept)
+            Thread.sleep(step)
+            slept += step
+        }
+    }
+
     private fun stopWatchers() {
-        synchronized(clients) { clients.forEach { it.close() }; clients.clear() }
+        synchronized(states) {
+            states.values.forEach { it.client?.close() }
+            states.clear()
+        }
         synchronized(threads) { threads.clear() }
     }
 
     override fun onDestroy() {
         running = false
         serviceRunning = false
+        if (instance === this) instance = null
+        netCallback?.let {
+            runCatching {
+                (getSystemService(Context.CONNECTIVITY_SERVICE)
+                    as ConnectivityManager).unregisterNetworkCallback(it)
+            }
+        }
+        netCallback = null
+        runCatching {
+            (getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+                .cancel(wakePendingIntent())
+        }
         synchronized(connectedIds) { connectedIds.clear(); connectedAccounts = 0 }
         stopWatchers()
         super.onDestroy()
