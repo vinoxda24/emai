@@ -67,13 +67,24 @@ class ImapClient(private val acc: Account) {
             val t = "A${++tag}"
             writer!!.write("$t AUTHENTICATE XOAUTH2 ${GoogleOAuth.xoauth2(acc)}\r\n")
             writer!!.flush()
-            var line = readLine()
-            if (line.startsWith("+")) { // challenge error base64, balas kosong
-                writer!!.write("\r\n"); writer!!.flush()
-                line = readLine()
+            // Gmail mengirim baris untagged (mis. * CAPABILITY ...) sebelum
+            // respons tagged A<n> OK; lewati semua untagged sampai tagged.
+            while (true) {
+                val line = readLine()
+                when {
+                    line.startsWith("+") -> { // challenge error base64, balas kosong
+                        writer!!.write("\r\n"); writer!!.flush()
+                    }
+                    line.startsWith("* BYE", true) ->
+                        throw Exception(line.removePrefix("* ").take(160))
+                    line.startsWith("* ") -> Unit // CAPABILITY/OK/FLAGS/dll, lewati
+                    line.startsWith("$t ") -> {
+                        if (!line.startsWith("$t OK"))
+                            throw Exception(line.removePrefix("$t ").take(160))
+                        break
+                    }
+                }
             }
-            if (!line.startsWith("$t OK"))
-                throw Exception(line.removePrefix("$t ").take(160))
         } else {
             // Password aplikasi Gmail sering ditempel dengan spasi (xxxx xxxx xxxx xxxx)
             cmd("LOGIN ${q(acc.email.trim())} ${q(acc.pass.replace(" ", ""))}")
