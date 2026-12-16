@@ -1293,7 +1293,6 @@ fun AddAccountDialog(
     accent: Color, onDismiss: () -> Unit,
     onSave: (Account, (String) -> Unit) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -1307,7 +1306,6 @@ fun AddAccountDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(name, { name = it }, label = { Text("Nama") }, singleLine = true, shape = FieldShape, colors = fieldColors())
                 OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = FieldShape, colors = fieldColors())
@@ -1345,7 +1343,7 @@ fun AddAccountDialog(
                 onSave(
                     Account(
                         id = System.currentTimeMillis().toString(),
-                        name = name.ifBlank { email.substringBefore("@") },
+                        name = email.substringBefore("@"),
                         email = email, pass = pass,
                         imapHost = if (email.endsWith("@gmail.com", true) ||
                             email.endsWith("@googlemail.com", true)) "imap.gmail.com"
