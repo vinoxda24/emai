@@ -240,6 +240,9 @@ fun EmAiApp(activity: MainActivity) {
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     var realtime by remember { mutableStateOf(Store.setting(ctx, "realtime", true)) }
     var bubble by remember { mutableStateOf(Store.setting(ctx, "bubble", false)) }
+    var accCols by remember { mutableStateOf(
+        ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
+            .getInt("acc_cols", 4).coerceIn(2, 5)) }
     // Indikator realtime: 0 abu (mati), 1 merah (putus/nyambung), 2 hijau (aktif)
     var rtState by remember { mutableStateOf(0) }
     LaunchedEffect(notif, realtime) {
@@ -633,7 +636,7 @@ fun EmAiApp(activity: MainActivity) {
                 }
             } else if (settingsOpen) {
                 SettingsScreen(
-                    accent, dynamic, notif, realtime, bubble,
+                    accent, dynamic, notif, realtime, bubble, accCols,
                     onBack = { settingsOpen = false },
                     onDynamic = { dynamic = it; Store.setSetting(ctx, "dynamic", it) },
                     onNotif = {
@@ -661,6 +664,9 @@ fun EmAiApp(activity: MainActivity) {
                         }
                         if (!it) OtpBubble.hide(ctx)
                     },
+                    onAccCols = { accCols = it
+                        ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
+                            .edit().putInt("acc_cols", it).apply() },
                     onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                     backupStatus = backupStatus,
@@ -1022,7 +1028,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 290.dp).width(288.dp)
+                        Modifier.padding(start = 10.dp, bottom = 290.dp).width((192 + accCols * 24).dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
                         Column {
@@ -1032,7 +1038,7 @@ fun EmAiApp(activity: MainActivity) {
                                     .background(Color(0xFF4A4270))
                             )
                             Spacer(Modifier.height(8.dp))
-                            accounts.chunked(4).forEach { row ->
+                            accounts.chunked(accCols).forEach { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1052,33 +1058,30 @@ fun EmAiApp(activity: MainActivity) {
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
                                                 ).padding(horizontal = 4.dp, vertical = 3.dp)
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(acc.name, fontSize = 9.5.sp, lineHeight = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (on) Bg else Txt,
-                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false))
-                                                val unread = unreadMap[acc.id] ?: 0
-                                                if (unread > 0) Box(
-                                                    Modifier.size(if (unread > 99) 18.dp else 14.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (on) Bg else accent)
-                                                        .border(1.dp,
-                                                            if (on) accent else Bg, CircleShape),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        if (unread > 99) "99+" else unread.toString(),
-                                                        color = if (on) accent else Bg,
-                                                        fontSize = 6.5.sp, lineHeight = 6.5.sp,
-                                                        style = BadgeTextStyle,
-                                                        fontWeight = FontWeight.Bold, maxLines = 1)
-                                                }
+                                            Text(acc.name, fontSize = 9.5.sp, lineHeight = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (on) Bg else Txt,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val unread = unreadMap[acc.id] ?: 0
+                                            if (unread > 0) Box(
+                                                Modifier.padding(top = 2.dp)
+                                                    .size(if (unread > 99) 18.dp else 14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (on) Bg else accent)
+                                                    .border(1.dp,
+                                                        if (on) accent else Bg, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    if (unread > 99) "99+" else unread.toString(),
+                                                    color = if (on) accent else Bg,
+                                                    fontSize = 6.5.sp, lineHeight = 6.5.sp,
+                                                    style = BadgeTextStyle,
+                                                    fontWeight = FontWeight.Bold, maxLines = 1)
                                             }
                                         }
                                     }
-                                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(accCols - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                                 Spacer(Modifier.height(4.dp))
                             }
@@ -1497,9 +1500,10 @@ fun MsgRow(
 @Composable
 fun SettingsScreen(
     accent: Color, dynamic: Boolean, notif: Boolean, realtime: Boolean = true,
-    bubble: Boolean = false,
+    bubble: Boolean = false, accCols: Int = 4,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
     onRealtime: (Boolean) -> Unit = {}, onBubble: (Boolean) -> Unit = {},
+    onAccCols: (Int) -> Unit = {},
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1577,6 +1581,26 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.Bolt, "Realtime OTP",
                     "Kode OTP langsung muncul, tanpa nunggu", realtime, onRealtime,
                     accent = accent, clickableIcon = true)
+                Row(Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Icon(Icons.Filled.GridView, "Kolom list akun", tint = Txt,
+                        modifier = Modifier.size(24.dp))
+                    Text("Kolom list akun", color = Txt, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(2, 3, 4, 5).forEach { n ->
+                            Box(Modifier.size(32.dp).clip(CircleShape)
+                                .background(if (n == accCols) accent else Cell)
+                                .clickable { onAccCols(n) },
+                                contentAlignment = Alignment.Center) {
+                                Text(n.toString(),
+                                    color = if (n == accCols) Bg else Txt,
+                                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
