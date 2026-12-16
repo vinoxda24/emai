@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -1044,16 +1045,19 @@ fun EmAiApp(activity: MainActivity) {
                     exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(280)),
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
+                    // Lebar panel presisi naik mulus ikut kolom, teks gede
+                    // nama utuh ngga kepotong: lebar 2=240, 3=264, 4=320,
+                    // 5=388, 6=444dp; teks 15/14/13/12.5/12sp. Lebar
+                    // dibatasi lebar layar - 20dp biar ngga keluar layar.
+                    val panelW = minOf(
+                        when (accCols) {
+                            2 -> 240; 3 -> 264; 4 -> 320; 5 -> 388; else -> 444
+                        },
+                        LocalConfiguration.current.screenWidthDp - 20
+                    )
                     Box(
-                        // Lebar panel presisi per kolom, nama ngga kepotong:
-                        // 3=264, 4=288, 5=352, 6=384dp. Badge sudah pindah
-                        // panel bawah, teks nama besar 11sp, kolom 6 mengecil 9.5sp,
-                        // panel dilebarin biar nama ngga kepotong. Kolom 5
-                        // panel ikut mengecil dari 6, baris berkurang.
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
-                            .width(when (accCols) {
-                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 352; else -> 384
-                            }.dp)
+                            .width(panelW.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
                         Column {
@@ -1086,9 +1090,15 @@ fun EmAiApp(activity: MainActivity) {
                                             // List akun nama doang bersih, tanpa badge.
                                             // Badge cuma di panel akun bawah akun aktif.
                                             Text(acc.name,
-                                                // Teks nama besar, kolom 6 baru mengecil
-                                                fontSize = if (accCols >= 6) 9.5.sp else 11.sp,
-                                                lineHeight = 12.sp,
+                                                // Teks gede presisi per kolom
+                                                fontSize = when (accCols) {
+                                                    2 -> 15.sp; 3 -> 14.sp; 4 -> 13.sp
+                                                    5 -> 12.5.sp; else -> 12.sp
+                                                },
+                                                lineHeight = when (accCols) {
+                                                    2 -> 19.sp; 3 -> 18.sp; 4 -> 17.sp
+                                                    5 -> 16.sp; else -> 15.sp
+                                                },
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (on) Bg else Txt,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
