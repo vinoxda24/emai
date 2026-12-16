@@ -46,10 +46,14 @@ object MailNotif {
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
             WORK, ExistingPeriodicWorkPolicy.UPDATE, req
         )
-        runCatching {
-            ContextCompat.startForegroundService(
-                ctx, Intent(ctx, MailWatchService::class.java))
-        }
+        // Saklar Realtime di Pengaturan: off = service berhenti total,
+        // tinggal cek cadangan 15 menit. On = IMAP IDLE jalan lagi.
+        if (Store.setting(ctx, "realtime", true)) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    ctx, Intent(ctx, MailWatchService::class.java))
+            }
+        } else ctx.stopService(Intent(ctx, MailWatchService::class.java))
     }
 
     fun cancel(ctx: Context) {
@@ -158,7 +162,8 @@ class MailWatchService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!Store.setting(this, "notif", true)) {
+        if (!Store.setting(this, "notif", true) ||
+            !Store.setting(this, "realtime", true)) {
             stopSelf(); return START_NOT_STICKY
         }
         val notif = MailNotif.watchNotification(this)

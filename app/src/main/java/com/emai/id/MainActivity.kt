@@ -236,6 +236,7 @@ fun EmAiApp(activity: MainActivity) {
         }
     }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
+    var realtime by remember { mutableStateOf(Store.setting(ctx, "realtime", true)) }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx) }
@@ -560,7 +561,7 @@ fun EmAiApp(activity: MainActivity) {
                 }
             } else if (settingsOpen) {
                 SettingsScreen(
-                    accent, dynamic, notif,
+                    accent, dynamic, notif, realtime,
                     onBack = { settingsOpen = false },
                     onDynamic = { dynamic = it; Store.setSetting(ctx, "dynamic", it) },
                     onNotif = {
@@ -570,6 +571,10 @@ fun EmAiApp(activity: MainActivity) {
                                 notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             MailNotif.schedule(ctx)
                         } else MailNotif.cancel(ctx)
+                    },
+                    onRealtime = {
+                        realtime = it; Store.setSetting(ctx, "realtime", it)
+                        if (notif) MailNotif.schedule(ctx)
                     },
                     onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -1402,8 +1407,9 @@ fun MsgRow(
 
 @Composable
 fun SettingsScreen(
-    accent: Color, dynamic: Boolean, notif: Boolean,
+    accent: Color, dynamic: Boolean, notif: Boolean, realtime: Boolean = true,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
+    onRealtime: (Boolean) -> Unit = {},
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1477,6 +1483,9 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 SettingRow(Icons.Filled.Palette, "Tema warna dinamis", null, dynamic, onDynamic)
                 SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif,
+                    accent = accent, clickableIcon = true)
+                SettingRow(Icons.Filled.Bolt, "Realtime OTP",
+                    "Kode OTP langsung muncul, tanpa nunggu", realtime, onRealtime,
                     accent = accent, clickableIcon = true)
             }
         }
