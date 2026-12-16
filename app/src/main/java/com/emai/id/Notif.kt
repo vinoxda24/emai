@@ -430,12 +430,11 @@ class MailWatchService : Service() {
         "${it.id}:${it.email}:${it.refreshToken.hashCode()}:${it.pass.hashCode()}"
     }
 
-    // Batasan Bos: jangan semua akun realtime aktif bersamaan biar
-    // OTP ngga tenggelam. Maks 2 akun bersamaan: akun aktif selalu
-    // penuh (IDLE + poll 20 dtk), 1 slot lain bergiliran antar akun
-    // sisanya (IDLE rotasi 5 menit, polling rotasi tiap siklus).
-    // Akun non-aktif hanya membunyikan OTP, email biasa diam.
-    private val maxRealtime = 2
+    // Batasan Bos: 1 akun aja realtime bersamaan, slotnya rotasi
+    // buat OTP biar ngga tenggelam. Akun aktif urutan pertama
+    // rotasi; polling giliran tiap siklus 5 detik, IDLE rotasi
+    // 5 menit. Akun non-aktif hanya membunyikan OTP.
+    private val maxRealtime = 1
     @Volatile private var lastAccountSig = ""
     @Volatile private var idleOffset = 0
     @Volatile private var idleRotateAt = 0L
@@ -458,17 +457,15 @@ class MailWatchService : Service() {
         }
     }
 
-    /** Pilihan realtime bersamaan: aktif + (max-1) giliran. */
+    /** Pilihan realtime: 1 slot rotasi antar semua akun. */
     private fun realtimeSelection(
         list: List<Account>, offset: Int): List<Account> {
         val ordered = prioritized(list)
         if (ordered.size <= maxRealtime) return ordered
-        val head = ordered.take(1)
-        val rest = ordered.drop(1)
-        val slots = maxRealtime - 1
-        val start = ((offset % rest.size) + rest.size) % rest.size
-        val picked = (0 until slots).map { rest[(start + it) % rest.size] }
-        return head + picked
+        val start = ((offset % ordered.size) + ordered.size) % ordered.size
+        return (0 until maxRealtime).map {
+            ordered[(start + it) % ordered.size]
+        }
     }
 
     private fun supervise() {
@@ -478,7 +475,7 @@ class MailWatchService : Service() {
             val now = SystemClock.elapsedRealtime()
             if (idleRotateAt == 0L) idleRotateAt = now + 5 * 60_000L
             if (now >= idleRotateAt) {
-                idleOffset += maxRealtime - 1
+                idleOffset += 1
                 idleRotateAt = now + 5 * 60_000L
             }
             val idleList = realtimeSelection(list, idleOffset)
@@ -1018,7 +1015,7 @@ class MailWatchService : Service() {
 
     /**
      * Polling independen selalu jalan selama realtime on, siklus
-     * 20 detik, akun paralel terbatas (pool 2) — dulu berurutan
+     * 20 detik, akun paralel terbatas (pool 1) — dulu berurutan
      * ±14 akun jadi satu putaran menit-an, bukan 25 detik.
      * Akun Gmail/OAuth: Gmail API messages.list jalur utama
      * (HTTPS pendek, dedupe seen-set per message ID; pola studi
@@ -1046,7 +1043,7 @@ class MailWatchService : Service() {
             Thread.sleep(500); slept += 500
         }
         skipPollDelay = false
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(1)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
             pollAliveAt = cycleStart
@@ -1059,14 +1056,14 @@ class MailWatchService : Service() {
                 val all = accounts().filter {
                     !synchronized(authStopped) { it.id in authStopped }
                 }
-                // Batasan bersamaan maks 2 (aktif + 1 giliran, Bos:
-                // 2 aja cukup), siklus 5 detik rotasi akun sisanya.
+                // Batasan bersamaan 1 akun aja (Bos), slot rotasi
+                // tiap siklus 5 detik antar semua akun buat OTP.
                 // Dulu siklus 20 detik x rotasi 4 akun =
                 // akun non-aktif nunggu ±80 detik, OTP telat muncul
                 // (bukti HP Bos v0.1.31: kirim 17:08:50, bubble
                 // baru 17:10:11 pas app dibuka).
                 val list = realtimeSelection(all, pollOffset)
-                pollOffset += maxRealtime - 1
+                pollOffset += 1
                 all.filter { it !in list }.forEach {
                     updateStatus(it, "standby giliran")
                 }
