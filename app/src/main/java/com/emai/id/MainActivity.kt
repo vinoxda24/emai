@@ -134,7 +134,7 @@ fun EmAiApp(activity: MainActivity) {
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx) }
+    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx) }
 
     var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
     var activeId by remember { mutableStateOf(Store.activeId(ctx)) }
@@ -165,6 +165,7 @@ fun EmAiApp(activity: MainActivity) {
     var readingAtt by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var unreadMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
+    var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
 
     fun refresh() {
         val acc = active ?: run { msgs = emptyList(); return }
@@ -263,7 +264,8 @@ fun EmAiApp(activity: MainActivity) {
             if (Backup.importFrom(ctx, uri)) {
                 accounts = Store.loadAccounts(ctx); activeId = Store.activeId(ctx)
                 dynamic = Store.setting(ctx, "dynamic", true)
-                toast = "Restore berhasil"; refresh()
+                notif = Store.setting(ctx, "notif", true)
+                toast = "Restore berhasil, langsung masuk"; refresh()
             } else toast = "Restore gagal"
         }
     }
@@ -356,6 +358,41 @@ fun EmAiApp(activity: MainActivity) {
                     },
                     onBackup = { exportLauncher.launch("emai-backup.json") },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    backupStatus = backupStatus,
+                    onBackupNow = {
+                        scope.launch {
+                            backupStatus = "Backup jalan…"
+                            backupStatus = withContext(Dispatchers.IO) {
+                                runCatching { AutoBackup.runNow(ctx) }
+                                    .getOrElse { "Backup gagal: ${it.message}" }
+                            }
+                            toast = backupStatus
+                        }
+                    },
+                    onRestoreLocal = {
+                        if (AutoBackup.restoreLocal(ctx)) {
+                            accounts = Store.loadAccounts(ctx)
+                            activeId = Store.activeId(ctx)
+                            dynamic = Store.setting(ctx, "dynamic", true)
+                            notif = Store.setting(ctx, "notif", true)
+                            toast = "Restore lokal berhasil, langsung masuk"; refresh()
+                        } else toast = "Belum ada backup lokal"
+                    },
+                    onRestoreDrive = {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching { AutoBackup.restoreDrive(ctx) }
+                                    .getOrDefault(false)
+                            }
+                            if (ok) {
+                                accounts = Store.loadAccounts(ctx)
+                                activeId = Store.activeId(ctx)
+                                dynamic = Store.setting(ctx, "dynamic", true)
+                                notif = Store.setting(ctx, "notif", true)
+                                toast = "Restore Drive berhasil, langsung masuk"; refresh()
+                            } else toast = "Restore Drive gagal / belum ada backup"
+                        }
+                    },
                 )
             } else if (compose != null) {
                 ComposeScreen(accent, compose!!,
@@ -914,7 +951,7 @@ fun replyAllTo(m: Msg, own: String): String =
 
 fun openAttachment(ctx: Context, a: Attachment): Boolean = runCatching {
     val dir = File(ctx.cacheDir, "attachments").apply { mkdirs() }
-    val f = File(dir, a.name.replace(Regex("[^\\w.\- ]"), "_"))
+    val f = File(dir, a.name.replace(Regex("""[^\w.\- ]"""), "_"))
     f.writeBytes(a.bytes)
     val uri = FileProvider.getUriForFile(ctx, "com.emai.id.fileprovider", f)
     ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
@@ -1033,6 +1070,9 @@ fun SettingsScreen(
     accent: Color, dynamic: Boolean, notif: Boolean,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
     onBackup: () -> Unit, onRestore: () -> Unit,
+    backupStatus: String = "",
+    onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
+    onRestoreDrive: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -1066,6 +1106,35 @@ fun SettingsScreen(
                             .clickable { onRestore() }.padding(vertical = 14.dp),
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Filled.Download, "Restore backup", tint = accent, modifier = Modifier.size(22.dp)) }
+                }
+                // Backup otomatis lokal (Download/EmAi) + Google Drive folder EmAi
+                Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (backupStatus.isBlank())
+                            "Otomatis tiap hari ke Download/EmAi + Google Drive"
+                        else "Terakhir: $backupStatus",
+                        color = Muted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f).clip(FieldShape).background(accent)
+                            .clickable { onBackupNow() }.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text("Backup sekarang", color = Bg, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        Box(Modifier.weight(1f).clip(FieldShape).background(Cell)
+                            .clickable { onRestoreLocal() }.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text("Restore lokal", color = Txt, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        Box(Modifier.weight(1f).clip(FieldShape).background(Cell)
+                            .clickable { onRestoreDrive() }.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text("Restore Drive", color = Txt, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
             Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel).padding(8.dp)) {

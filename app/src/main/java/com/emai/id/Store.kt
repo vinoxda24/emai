@@ -91,9 +91,13 @@ object Store {
 
 /** Backup/restore semua akun+sesi, format muse-multi seperti Youai. */
 object Backup {
-    private val PREF_FILES = listOf("emai_accounts", "emai_settings", "emai_cache")
+    // Lengkap: akun (password aplikasi + refresh token OAuth), pengaturan
+    // (tema/notifikasi/draft), cache pesan, penanda notifikasi.
+    private val PREF_FILES =
+        listOf("emai_accounts", "emai_settings", "emai_cache", "emai_notif")
 
-    fun exportTo(ctx: Context, uri: Uri): Boolean = runCatching {
+    /** Isi backup format muse-multi (kompatibel Youai). Sensitif, jangan log. */
+    fun buildJson(ctx: Context): String {
         val root = JSONObject()
         root.put("app", "muse-multi")
         root.put("backupVersion", 1)
@@ -115,16 +119,27 @@ object Backup {
             prefsJson.put(name, entries)
         }
         root.put("prefs", prefsJson)
+        return root.toString(2)
+    }
+
+    fun exportTo(ctx: Context, uri: Uri): Boolean = runCatching {
         ctx.contentResolver.openOutputStream(uri, "wt")?.use {
-            it.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            it.write(buildJson(ctx).toByteArray(Charsets.UTF_8))
         } ?: return false
         true
     }.getOrDefault(false)
 
-    fun importFrom(ctx: Context, uri: Uri): Boolean = runCatching {
-        val text = ctx.contentResolver.openInputStream(uri)?.use {
-            it.readBytes().toString(Charsets.UTF_8)
-        } ?: return false
+    fun importFrom(ctx: Context, uri: Uri): Boolean {
+        val text = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            }
+        }.getOrNull() ?: return false
+        return importFromText(ctx, text)
+    }
+
+    /** Restore: semua akun+sesi kembali, langsung masuk tanpa login ulang. */
+    fun importFromText(ctx: Context, text: String): Boolean = runCatching {
         val root = JSONObject(text)
         if (root.optString("app") != "muse-multi") return false
         val prefsJson = root.optJSONObject("prefs") ?: return false

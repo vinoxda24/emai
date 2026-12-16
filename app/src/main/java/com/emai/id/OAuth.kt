@@ -16,7 +16,7 @@ import java.security.SecureRandom
  *
  * Bos buat di Google Cloud Console (console.cloud.google.com):
  * 1. Buat project, aktifkan Gmail API.
- * 2. OAuth consent screen: External, tambah scope https://mail.google.com/
+ * 2. OAuth consent screen: External, tambah scope https://mail.google.com/ + drive.file (backup Drive)
  *    (scope restricted: selama belum verifikasi Google, tambahkan email Bos
  *    sebagai Test user, maks 100). WAJIB Publish app (In production):
  *    status Testing bikin refresh token mati 7 hari, sesi backup ikut mati.
@@ -31,7 +31,7 @@ import java.security.SecureRandom
 object OAuthConfig {
     const val CLIENT_ID = "756923385864-qotjqanmgd2rt18lobijos0fdmbtlbnv.apps.googleusercontent.com" // <-- isi Client ID OAuth Android dari Google Cloud
     const val REDIRECT = "com.emai.id:/oauth2redirect"
-    const val SCOPE = "https://mail.google.com/ openid email"
+    const val SCOPE = "https://mail.google.com/ https://www.googleapis.com/auth/drive.file openid email"
     val configured get() = CLIENT_ID.isNotBlank()
 }
 
