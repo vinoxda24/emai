@@ -735,10 +735,9 @@ fun EmAiApp(activity: MainActivity) {
 
                 // Drawer melayang di bawah
                 AnimatedVisibility(
-                    visible = drawerOpen && !sheetOpen,
+                    visible = drawerOpen,
                     enter = slideInHorizontally(tween(320)) { -it } + fadeIn(tween(320)),
-                    exit = if (sheetOpen) slideOutVertically(tween(280)) { it } + fadeOut(tween(280))
-                    else slideOutHorizontally(tween(280)) { -it } + fadeOut(tween(280)),
+                    exit = slideOutHorizontally(tween(280)) { -it } + fadeOut(tween(280)),
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Column(
@@ -803,7 +802,7 @@ fun EmAiApp(activity: MainActivity) {
                         Row(
                             Modifier.width(240.dp).clip(FieldShape)
                                 .background(Panel)
-                                .clickable { sheetOpen = true }
+                                .clickable { sheetOpen = !sheetOpen }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -822,7 +821,9 @@ fun EmAiApp(activity: MainActivity) {
                     }
                 }
 
-                // List akun naik dari bawah, 2 baris, panel sempit
+                // List akun muncul di ATAS panel menu (drawer tetap tampil,
+                // panel akun tetap di bawah menu), jangan mojok di bawah layar.
+                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 10.
                 AnimatedVisibility(
                     visible = sheetOpen,
                     enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
@@ -830,7 +831,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 10.dp).width(248.dp)
+                        Modifier.padding(start = 10.dp, bottom = 208.dp).width(240.dp)
                             .clip(FieldShape).background(Panel).padding(10.dp)
                     ) {
                         Column {
