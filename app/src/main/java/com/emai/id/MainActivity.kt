@@ -60,6 +60,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -81,6 +85,15 @@ val Muted0 = Color(0xFFA79FC4); val Accent0 = Color(0xFFB7A6FF)
 var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
 var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
 var Muted by mutableStateOf(Muted0); var AccentCur by mutableStateOf(Accent0)
+/** Angka badge pas di tengah lingkaran: buang font padding + pangkas line height. */
+val BadgeTextStyle = TextStyle(
+    textAlign = TextAlign.Center,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both
+    )
+)
 /** Saklar Tema warna dinamis: hidup = aksen+surface Material You sistem,
  *  mati = palet lavender bawaan. Mengubah state palet global -> recompose. */
 fun applyDynamic(ctx: Context, on: Boolean): Color {
@@ -796,6 +809,7 @@ fun EmAiApp(activity: MainActivity) {
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(badge, color = accent, fontSize = 9.sp,
+                                                        lineHeight = 9.sp, style = BadgeTextStyle,
                                                         fontWeight = FontWeight.Bold, maxLines = 1)
                                                 }
                                             }
@@ -865,7 +879,8 @@ fun EmAiApp(activity: MainActivity) {
                                                     Text(
                                                         if (unread > 99) "99+" else unread.toString(),
                                                         color = if (on) accent else Bg,
-                                                        fontSize = 7.5.sp,
+                                                        fontSize = 7.5.sp, lineHeight = 7.5.sp,
+                                                        style = BadgeTextStyle,
                                                         fontWeight = FontWeight.Bold, maxLines = 1)
                                                 }
                                             }
