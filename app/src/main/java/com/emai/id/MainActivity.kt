@@ -237,6 +237,7 @@ fun EmAiApp(activity: MainActivity) {
     }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
     var realtime by remember { mutableStateOf(Store.setting(ctx, "realtime", true)) }
+    var bubble by remember { mutableStateOf(Store.setting(ctx, "bubble", false)) }
     // Indikator realtime: 0 abu (mati), 1 merah (putus/nyambung), 2 hijau (aktif)
     var rtState by remember { mutableStateOf(0) }
     LaunchedEffect(notif, realtime) {
@@ -573,7 +574,7 @@ fun EmAiApp(activity: MainActivity) {
                 }
             } else if (settingsOpen) {
                 SettingsScreen(
-                    accent, dynamic, notif, realtime,
+                    accent, dynamic, notif, realtime, bubble,
                     onBack = { settingsOpen = false },
                     onDynamic = { dynamic = it; Store.setSetting(ctx, "dynamic", it) },
                     onNotif = {
@@ -587,6 +588,19 @@ fun EmAiApp(activity: MainActivity) {
                     onRealtime = {
                         realtime = it; Store.setSetting(ctx, "realtime", it)
                         if (notif) MailNotif.schedule(ctx)
+                    },
+                    onBubble = {
+                        bubble = it; Store.setSetting(ctx, "bubble", it)
+                        if (it && android.os.Build.VERSION.SDK_INT >= 23 &&
+                            !android.provider.Settings.canDrawOverlays(ctx)) {
+                            runCatching {
+                                ctx.startActivity(android.content.Intent(
+                                    android.provider.Settings
+                                        .ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:" + ctx.packageName)))
+                            }
+                        }
+                        if (!it) OtpBubble.hide(ctx)
                     },
                     onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -1426,8 +1440,9 @@ fun MsgRow(
 @Composable
 fun SettingsScreen(
     accent: Color, dynamic: Boolean, notif: Boolean, realtime: Boolean = true,
+    bubble: Boolean = false,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
-    onRealtime: (Boolean) -> Unit = {},
+    onRealtime: (Boolean) -> Unit = {}, onBubble: (Boolean) -> Unit = {},
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1505,6 +1520,9 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.Bolt, "Realtime OTP",
                     "Kode OTP langsung muncul, tanpa nunggu", realtime, onRealtime,
                     accent = accent, clickableIcon = true)
+                SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
+                    "Pop-up melayang di atas app lain, klik salin kode",
+                    bubble, onBubble, accent = accent, clickableIcon = true)
             }
         }
     }

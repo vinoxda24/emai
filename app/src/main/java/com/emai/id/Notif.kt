@@ -132,6 +132,7 @@ object MailNotif {
                     .setStyle(NotificationCompat.BigTextStyle().bigText(
                         "${m.subject}\n${acc.email}"))
             }
+            if (code != null) OtpBubble.show(ctx, code)
             val n = builder.setContentIntent(open).setAutoCancel(true).build()
             try { nm.notify((acc.id.hashCode() + m.uid).toInt(), n) }
             catch (_: SecurityException) { }
@@ -215,7 +216,7 @@ class MailWatchService : Service() {
                     client.watchInbox(
                         MailNotif.lastUid(this, acc),
                         shouldRun = { running && signature == sig },
-                    , onState = { up ->
+                        onState = { up ->
                         synchronized(connectedIds) {
                             if (up) connectedIds.add(acc.id)
                             else connectedIds.remove(acc.id)
@@ -331,5 +332,82 @@ class CopyOtpReceiver : BroadcastReceiver() {
         cm.setPrimaryClip(android.content.ClipData.newPlainText("OTP", code))
         android.widget.Toast.makeText(ctx, "Kode $code tersalin",
             android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+
+/**
+ * Bubble pop-up OTP kayak Messenger: melayang di atas app lain
+ * (izin overlay "Tampil di atas aplikasi lain"), klik = salin kode,
+ * hilang sendiri 30 detik. Opsi di Pengaturan, default mati.
+ * Notifikasi bar tetap jalan apa pun keadaan bubble.
+ */
+object OtpBubble {
+    private var view: android.view.View? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun show(ctx: Context, code: String) {
+        if (!Store.setting(ctx, "bubble", false)) return
+        if (Build.VERSION.SDK_INT >= 23 &&
+            !android.provider.Settings.canDrawOverlays(ctx)) return
+        handler.post {
+            runCatching {
+                val wm = ctx.getSystemService(Context.WINDOW_SERVICE)
+                    as android.view.WindowManager
+                view?.let { runCatching { wm.removeView(it) } }
+                val d = ctx.resources.displayMetrics.density
+                val tv = android.widget.TextView(ctx).apply {
+                    text = "OTP $code\nketuk buat salin"
+                    textSize = 17f
+                    setTextColor(0xFF171423.toInt())
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    gravity = android.view.Gravity.CENTER
+                    setPadding((20 * d).toInt(), (14 * d).toInt(),
+                        (20 * d).toInt(), (14 * d).toInt())
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 28 * d
+                        setColor(0xFFB7A6FF.toInt())
+                    }
+                    elevation = 12 * d
+                    setOnClickListener {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("OTP", code))
+                        android.widget.Toast.makeText(ctx, "Kode $code tersalin",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                        hide(ctx)
+                    }
+                }
+                val type = if (Build.VERSION.SDK_INT >= 26)
+                    android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else @Suppress("DEPRECATION")
+                    android.view.WindowManager.LayoutParams.TYPE_PHONE
+                val lp = android.view.WindowManager.LayoutParams(
+                    android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                    android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                    type,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    android.graphics.PixelFormat.TRANSLUCENT).apply {
+                    gravity = android.view.Gravity.TOP or android.view.Gravity.END
+                    x = (16 * d).toInt(); y = (110 * d).toInt()
+                }
+                wm.addView(tv, lp)
+                view = tv
+                handler.postDelayed({ hide(ctx) }, 30_000)
+            }
+        }
+    }
+
+    fun hide(ctx: Context) {
+        handler.post {
+            view?.let {
+                runCatching {
+                    (ctx.getSystemService(Context.WINDOW_SERVICE)
+                        as android.view.WindowManager).removeView(it)
+                }
+            }
+            view = null
+        }
     }
 }
