@@ -368,10 +368,6 @@ fun EmAiApp(activity: MainActivity) {
                             ) {
                                 Text("Belum ada akun", color = Txt, fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(8.dp))
-                                Text("Tambah akun email + password aplikasi (IMAP). " +
-                                    "Gmail: verifikasi 2 langkah lalu buat App Password.",
-                                    color = Muted, fontSize = 13.sp)
                                 Spacer(Modifier.height(16.dp))
                                 Button(onClick = { addOpen = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
