@@ -1046,12 +1046,13 @@ fun EmAiApp(activity: MainActivity) {
                 ) {
                     Box(
                         // Lebar panel presisi per kolom, nama ngga kepotong:
-                        // 3=264, 4=288, 5=322, 6=384dp. Kolom 5 panel ikut
-                        // mengecil dari 6, baris berkurang (tinggi panel auto,
-                        // nempel bawah di atas menu).
+                        // 3=264, 4=288, 5=337, 6=402dp. Badge sudah pindah
+                        // panel bawah, teks nama list akun lebih besar 10.5sp,
+                        // panel dilebarin biar nama ngga kepotong. Kolom 5
+                        // panel ikut mengecil dari 6, baris berkurang.
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
                             .width(when (accCols) {
-                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 322; else -> 384
+                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 337; else -> 402
                             }.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
@@ -1080,13 +1081,12 @@ fun EmAiApp(activity: MainActivity) {
                                                         // list tak nutup, bg pindah
                                                     },
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                                ).padding(horizontal = 4.dp, vertical = 3.dp)
+                                                ).padding(horizontal = 2.dp, vertical = 3.dp)
                                         ) {
                                             // List akun nama doang bersih, tanpa badge.
                                             // Badge cuma di panel akun bawah akun aktif.
                                             Text(acc.name,
-                                                fontSize = if (accCols >= 5) 9.sp else 9.5.sp,
-                                                lineHeight = 11.sp,
+                                                fontSize = 10.5.sp, lineHeight = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (on) Bg else Txt,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
