@@ -120,8 +120,24 @@ object MailNotif {
                 .edit().putLong("last_uid_${acc.id}", uid).apply()
     }
 
-    fun notifyNew(ctx: Context, acc: Account, msgs: List<Msg>,
+    // Dedupe lintas jalur (IDLE + Gmail API + IMAP poll + worker):
+    // email yang sama bisa ketemu dua jalur hampir bersamaan,
+    // bunyikan sekali saja per 3 menit per email+subjek+pengirim+kode.
+    private val recentNotified = mutableMapOf<String, Long>()
+
+    fun notifyNew(ctx: Context, acc: Account, msgsIn: List<Msg>,
                   bodies: Map<Long, String> = emptyMap()) {
+        val nowMs = System.currentTimeMillis()
+        val msgs = synchronized(recentNotified) {
+            recentNotified.entries.removeAll { nowMs - it.value > 3 * 60_000L }
+            msgsIn.filter { m ->
+                val key = acc.email.lowercase() + "|" + m.subject + "|" +
+                    m.from + "|" + (extractOtp(m.subject, bodies[m.uid] ?: "") ?: "")
+                if (key in recentNotified) false
+                else { recentNotified[key] = nowMs; true }
+            }
+        }
+        if (msgs.isEmpty()) return
         ensureChannels(ctx)
         val open = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java),
@@ -363,7 +379,13 @@ class MailWatchService : Service() {
     }
 
     private fun accounts(): List<Account> =
+        // Dedupe email dobel (ferrdoid pernah dobel): satu mailbox
+        // cukup satu watcher/poller, utamakan yang punya refresh token.
         Store.loadAccounts(this).filter { it.notif }
+            .groupBy { it.email.trim().lowercase() }
+            .values.map { group ->
+                group.firstOrNull { it.refreshToken.isNotBlank() } ?: group.first()
+            }
 
     private fun sigOf(list: List<Account>): String = list.joinToString("|") {
         "${it.id}:${it.email}:${it.refreshToken.hashCode()}:${it.pass.hashCode()}"
@@ -552,19 +574,50 @@ class MailWatchService : Service() {
             "HH:mm:ss", java.util.Locale.US).format(java.util.Date(ts))
 
     /** Status satu akun, disimpan persisten biar sekali screenshot
-     *  Pengaturan ketahuan akun mana yang putus dan kenapa. */
-    private fun updateStatus(acc: Account, state: String,
-                             error: String = "", poll: Boolean = false) {
-        val now = System.currentTimeMillis()
-        val prev = statusByAccount[acc.id] ?: ""
-        val pollTxt = if (poll) hhmmss(now) else
-            Regex("poll ([0-9:]+|-)").find(prev)?.groupValues?.get(1) ?: "-"
-        val line = "${acc.email} • $state • cek ${hhmmss(now)}" +
-            " • poll $pollTxt • uid ${MailNotif.lastUid(this, acc)}" +
-            if (error.isBlank()) "" else " • ${error.take(80)}"
+     *  Pengaturan ketahuan akun mana yang putus dan kenapa.
+     *  Bagian-bagiannya disimpan terpisah biar update IDLE/poll/API
+     *  tidak saling menimpa jam poll API/HTTP/ID terakhir. */
+    private class StatusParts {
+        var state = "-"; var cek = "-"; var poll = "-"
+        var api = "-"; var http = "-"; var lastId = "-"; var error = ""
+    }
+    private val statusParts =
+        java.util.concurrent.ConcurrentHashMap<String, StatusParts>()
+
+    @Synchronized
+    private fun renderStatus(acc: Account) {
+        val p = statusParts.getOrPut(acc.id) { StatusParts() }
+        val line = "${acc.email} • ${p.state} • cek ${p.cek}" +
+            " • poll ${p.poll} • api ${p.api} HTTP${p.http} id ${p.lastId}" +
+            " • uid ${MailNotif.lastUid(this, acc)}" +
+            if (p.error.isBlank()) "" else " • ${p.error.take(80)}"
         statusByAccount[acc.id] = line
         getSharedPreferences("emai_status", Context.MODE_PRIVATE)
             .edit().putString(acc.id, line).apply()
+    }
+
+    private fun updateStatus(acc: Account, state: String,
+                             error: String = "", poll: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val p = statusParts.getOrPut(acc.id) { StatusParts() }
+        synchronized(p) {
+            p.state = state; p.cek = hhmmss(now); p.error = error
+            if (poll) p.poll = hhmmss(now)
+        }
+        renderStatus(acc)
+    }
+
+    private fun updateApiStatus(acc: Account, http: Int,
+                                lastId: String, error: String = "") {
+        val p = statusParts.getOrPut(acc.id) { StatusParts() }
+        synchronized(p) {
+            p.api = hhmmss(System.currentTimeMillis())
+            p.http = http.toString()
+            if (lastId.isNotBlank()) p.lastId = lastId.take(16)
+            p.state = if (error.isBlank()) "tersambung" else "api gagal"
+            p.error = error
+        }
+        renderStatus(acc)
     }
 
     private fun markConnected(acc: Account, ok: Boolean) {
@@ -866,58 +919,280 @@ class MailWatchService : Service() {
     }
 
     /**
-     * Polling independen selalu jalan selama realtime on: tiap
-     * 25 detik koneksi singkat cek fresh semua akun, apa pun
-     * keadaan IDLE. Menutup IDLE half-open/abort/EXISTS kelewat;
-     * IDLE sehat hanya mempercepat jadi hitungan detik. Alarm
-     * wakeup gabungan membangunkan CPU buat siklus berikutnya.
+     * Polling independen selalu jalan selama realtime on, siklus
+     * 20 detik, akun paralel terbatas (pool 4) — dulu berurutan
+     * ±14 akun jadi satu putaran menit-an, bukan 25 detik.
+     * Akun Gmail/OAuth: Gmail API messages.list jalur utama
+     * (HTTPS pendek, dedupe seen-set per message ID; pola studi
+     * wilfreud/gmail-api-integration, kode sendiri). Akun
+     * non-Gmail/password: IMAP polling koneksi singkat.
+     * IDLE tetap akselerator; dedupe lintas jalur di notifyNew.
      */
+    private fun isGmailOAuth(acc: Account): Boolean =
+        acc.refreshToken.isNotBlank() &&
+            (acc.imapHost.contains("gmail", true) ||
+                acc.imapHost.contains("google", true) ||
+                acc.email.endsWith("@gmail.com", true) ||
+                acc.email.endsWith("@googlemail.com", true))
+
     private fun pollLoop() {
         // Beri IDLE kesempatan cek awal dulu.
         var slept = 0
         while (running && slept < 10_000) { Thread.sleep(1000); slept += 1000 }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         while (running) {
+            val cycleStart = SystemClock.elapsedRealtime()
+            nextPollDue = cycleStart + 20_000
+            scheduleCombinedAlarm()
             if (networkUp) {
-                for (acc in accounts()) {
-                    if (!running) break
-                    if (synchronized(authStopped) { acc.id in authStopped })
-                        continue
-                    val client = ImapClient(acc)
-                    try {
-                        synchronized(MailNotif.checkLock(acc)) {
-                            client.pollInbox(
-                                MailNotif.lastUid(this, acc),
-                                onBaseline = { uid ->
-                                    MailNotif.saveLastUid(this, acc, uid)
-                                },
-                                onFresh = freshHandler(acc),
-                            )
+                val list = accounts().filter {
+                    !synchronized(authStopped) { it.id in authStopped }
+                }
+                val latch = java.util.concurrent.CountDownLatch(list.size)
+                list.forEach { acc ->
+                    pool.execute {
+                        try {
+                            if (isGmailOAuth(acc)) gmailApiPoll(acc)
+                            else imapPollOnce(acc)
+                        } catch (_: Exception) {
+                            // Sudah dicatat per akun di dalam poll.
+                        } finally {
+                            latch.countDown()
                         }
-                        markConnected(acc, true)
-                        updateStatus(acc, "tersambung", poll = true)
-                    } catch (e: AuthException) {
-                        synchronized(authStopped) { authStopped.add(acc.id) }
-                        markConnected(acc, false)
-                        lastError = "Login ditolak ${acc.email}: " +
-                            (e.message?.take(100) ?: "login ulang")
-                        updateStatus(acc, "login ditolak", lastError, poll = true)
-                        notifyLoginAgain(acc)
-                    } catch (e: Exception) {
-                        // Poll gagal tidak mematikan IDLE; catat saja.
-                        // lastError global hanya bila belum ada yang tersambung.
-                        val msg = e.message?.take(140) ?: e.javaClass.simpleName
-                        if (connectedAccounts == 0) lastError = msg
-                        updateStatus(acc, "poll gagal", msg, poll = true)
-                    } finally {
-                        client.close()
                     }
                 }
+                // Siklus tidak boleh nyangkut selamanya di satu akun.
+                runCatching {
+                    latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
+                }
             }
-            nextPollDue = SystemClock.elapsedRealtime() + 25_000
-            scheduleCombinedAlarm()
-            var s = 0
-            while (running && s < 25_000) { Thread.sleep(1000); s += 1000 }
+            var s = SystemClock.elapsedRealtime() - cycleStart
+            while (running && s < 20_000) {
+                Thread.sleep(minOf(1000L, 20_000 - s))
+                s = SystemClock.elapsedRealtime() - cycleStart
+            }
         }
+        pool.shutdownNow()
+    }
+
+    private fun imapPollOnce(acc: Account) {
+        val client = ImapClient(acc)
+        try {
+            synchronized(MailNotif.checkLock(acc)) {
+                client.pollInbox(
+                    MailNotif.lastUid(this, acc),
+                    onBaseline = { uid ->
+                        MailNotif.saveLastUid(this, acc, uid)
+                    },
+                    onFresh = freshHandler(acc),
+                )
+            }
+            markConnected(acc, true)
+            updateStatus(acc, "tersambung", poll = true)
+        } catch (e: AuthException) {
+            onAuthStopped(acc, e)
+        } catch (e: Exception) {
+            val msg = e.message?.take(140) ?: e.javaClass.simpleName
+            if (connectedAccounts == 0) lastError = msg
+            updateStatus(acc, "poll gagal", msg, poll = true)
+        } finally {
+            client.close()
+        }
+    }
+
+    private fun onAuthStopped(acc: Account, e: Exception) {
+        synchronized(authStopped) { authStopped.add(acc.id) }
+        markConnected(acc, false)
+        lastError = "Login ditolak ${acc.email}: " +
+            (e.message?.take(100) ?: "login ulang")
+        updateStatus(acc, "login ditolak", lastError, poll = true)
+        notifyLoginAgain(acc)
+    }
+
+    // ---- Gmail API polling (jalur utama akun OAuth) ----
+
+    private val gmailLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun gmailGet(acc: Account, path: String):
+            Pair<Int, org.json.JSONObject?> {
+        fun once(token: String): Pair<Int, org.json.JSONObject?> {
+            val conn = java.net.URL(
+                "https://gmail.googleapis.com/gmail/v1/users/me/$path")
+                .openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream
+                else conn.errorStream
+            val text = stream?.bufferedReader()?.readText() ?: ""
+            conn.disconnect()
+            return code to runCatching {
+                org.json.JSONObject(text)
+            }.getOrNull()
+        }
+        var token = try {
+            GoogleOAuth.accessToken(acc)
+        } catch (e: Exception) {
+            if (isAuthError(e)) throw AuthException(e.message ?: "invalid_grant")
+            throw e
+        }
+        var res = once(token)
+        if (res.first == 401) {
+            // Token basi: buang cache, refresh, ulang sekali.
+            GoogleOAuth.invalidate(acc)
+            token = try {
+                GoogleOAuth.accessToken(acc)
+            } catch (e: Exception) {
+                if (isAuthError(e))
+                    throw AuthException(e.message ?: "invalid_grant")
+                throw e
+            }
+            res = once(token)
+        }
+        return res
+    }
+
+    private fun gmailApiPoll(acc: Account) {
+        val lock = gmailLocks.getOrPut(acc.email.lowercase()) { Any() }
+        synchronized(lock) {
+            var http = 0
+            var lastId = ""
+            try {
+                val q = java.net.URLEncoder.encode(
+                    "in:inbox newer_than:2d", "UTF-8")
+                val (code, json) = gmailGet(acc,
+                    "messages?labelIds=INBOX&maxResults=5&q=$q")
+                http = code
+                if (code !in 200..299 || json == null)
+                    throw Exception("Gmail API HTTP $code " +
+                        (json?.optJSONObject("error")
+                            ?.optString("message")?.take(80) ?: ""))
+                val arr = json.optJSONArray("messages")
+                val ids = List(arr?.length() ?: 0) {
+                    arr!!.getJSONObject(it).optString("id")
+                }.filter { it.isNotBlank() }
+                lastId = ids.firstOrNull() ?: ""
+
+                val prefs = getSharedPreferences(
+                    "emai_gmail_seen", Context.MODE_PRIVATE)
+                val key = acc.email.trim().lowercase()
+                val seen = mutableListOf<String>()
+                runCatching {
+                    val saved = org.json.JSONArray(
+                        prefs.getString(key, "[]") ?: "[]")
+                    for (i in 0 until saved.length())
+                        seen.add(saved.optString(i))
+                }
+                fun saveSeen() {
+                    // Simpan ±200 ID terakhir saja.
+                    while (seen.size > 200) seen.removeAt(0)
+                    prefs.edit().putString(key,
+                        org.json.JSONArray(seen).toString()).apply()
+                }
+                val baseline = !prefs.getBoolean("base|$key", false)
+                val now = System.currentTimeMillis()
+                // Terlama dulu biar urutan notifikasi masuk akal.
+                for (id in ids.asReversed()) {
+                    if (id in seen) continue
+                    val (gCode, gJson) = gmailGet(acc,
+                        "messages/$id?format=full")
+                    http = gCode
+                    if (gCode !in 200..299 || gJson == null)
+                        throw Exception("Gmail API get HTTP $gCode")
+                    val (msg, body) = parseGmailMessage(id, gJson)
+                    val codeOtp = extractOtp(msg.subject, body)
+                    val bunyikan = when {
+                        // Baseline anti-banjir: diam, kecuali OTP
+                        // <10 menit (OTP tes sebelum instal tetap bunyi).
+                        baseline -> codeOtp != null &&
+                            msg.ts >= now - 10 * 60_000L
+                        // Anti-banjir: email lama tidak bunyi,
+                        // kecuali OTP.
+                        msg.ts in 1 until now - 2 * 60 * 60_000L ->
+                            codeOtp != null
+                        else -> true
+                    }
+                    if (bunyikan) {
+                        MailNotif.notifyNew(this, acc, listOf(msg),
+                            mapOf(msg.uid to body))
+                        lastId = id
+                    }
+                    // Seen-set maju hanya sesudah notifikasi sukses
+                    // (atau keputusan anti-banjir): gagal di tengah
+                    // dicoba lagi siklus berikut, tidak ditelan.
+                    seen.add(id)
+                    saveSeen()
+                }
+                if (baseline)
+                    prefs.edit().putBoolean("base|$key", true).apply()
+                markConnected(acc, true)
+                updateApiStatus(acc, http, lastId)
+            } catch (e: AuthException) {
+                updateApiStatus(acc, http, lastId,
+                    e.message?.take(80) ?: "login ditolak")
+                onAuthStopped(acc, e)
+            } catch (e: Exception) {
+                val msg = e.message?.take(140) ?: e.javaClass.simpleName
+                if (connectedAccounts == 0) lastError = msg
+                updateApiStatus(acc, http, lastId, msg)
+            }
+        }
+    }
+
+    /** Parse messages.get format=full jadi Msg + body text/plain. */
+    private fun parseGmailMessage(id: String, json: org.json.JSONObject):
+            Pair<Msg, String> {
+        val payload = json.optJSONObject("payload")
+        var from = ""; var subject = ""; var date = ""
+        val headers = payload?.optJSONArray("headers")
+        for (i in 0 until (headers?.length() ?: 0)) {
+            val h = headers!!.getJSONObject(i)
+            when (h.optString("name").lowercase()) {
+                "from" -> from = h.optString("value")
+                "subject" -> subject = h.optString("value")
+                "date" -> date = h.optString("value")
+            }
+        }
+        fun bodyOf(part: org.json.JSONObject?, mime: String): String {
+            if (part == null) return ""
+            if (part.optString("mimeType") == mime) {
+                val data = part.optJSONObject("body")?.optString("data") ?: ""
+                if (data.isNotBlank()) return runCatching {
+                    String(android.util.Base64.decode(data,
+                        android.util.Base64.URL_SAFE or
+                            android.util.Base64.NO_WRAP),
+                        Charsets.UTF_8)
+                }.getOrDefault("")
+            }
+            val parts = part.optJSONArray("parts")
+            for (i in 0 until (parts?.length() ?: 0)) {
+                val found = bodyOf(parts!!.optJSONObject(i), mime)
+                if (found.isNotBlank()) return found
+            }
+            return ""
+        }
+        var body = bodyOf(payload, "text/plain")
+        if (body.isBlank()) {
+            val html = bodyOf(payload, "text/html")
+            if (html.isNotBlank()) body = html
+                .replace(Regex("(?is)<(script|style).*?</\\1>"), " ")
+                .replace(Regex("<[^>]+>"), " ")
+                .replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace(Regex("\\s+"), " ").trim()
+        }
+        if (body.isBlank()) body = json.optString("snippet")
+        val ts = json.optLong("internalDate", 0L)
+        val labels = json.optJSONArray("labelIds")
+        val seenLabel = (0 until (labels?.length() ?: 0)).none {
+            labels!!.optString(it) == "UNREAD"
+        }
+        val msg = Msg(
+            uid = (id.hashCode().toLong() and 0x7fffffffL),
+            from = from, subject = subject, date = date,
+            seen = seenLabel, starred = false, ts = ts,
+        )
+        return msg to body
     }
 
     private fun sleepChunked(ms: Long, sig: String) {
