@@ -51,11 +51,6 @@ object Store {
     fun setSetting(ctx: Context, key: String, v: Boolean) =
         prefs(ctx, "emai_settings").edit().putBoolean(key, v).apply()
 
-    fun pin(ctx: Context): String =
-        prefs(ctx, "emai_settings").getString("pin", "") ?: ""
-
-    fun setPin(ctx: Context, pin: String) =
-        prefs(ctx, "emai_settings").edit().putString("pin", pin).apply()
 
     fun cacheMsgs(ctx: Context, accId: String, folder: String, msgs: List<Msg>) {
         val arr = JSONArray()

@@ -9,8 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,18 +58,31 @@ import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
-val Bg = Color(0xFF1A1726)
-val Panel = Color(0xFF262138)
-val Cell = Color(0xFF332D4D)
-val Txt = Color(0xFFECE9F7)
-val Muted = Color(0xFFA79FC4)
-val Accent0 = Color(0xFFB7A6FF)
+val Bg0 = Color(0xFF1A1726); val Panel0 = Color(0xFF262138)
+val Cell0 = Color(0xFF332D4D); val Txt0 = Color(0xFFECE9F7)
+val Muted0 = Color(0xFFA79FC4); val Accent0 = Color(0xFFB7A6FF)
+var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
+var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
+var Muted by mutableStateOf(Muted0); var AccentCur by mutableStateOf(Accent0)
+/** Saklar Tema warna dinamis: hidup = aksen+surface Material You sistem,
+ *  mati = palet lavender bawaan. Mengubah state palet global -> recompose. */
+fun applyDynamic(ctx: Context, on: Boolean): Color {
+    if (on && Build.VERSION.SDK_INT >= 31) {
+        val sc = dynamicDarkColorScheme(ctx)
+        Bg = sc.background; Panel = sc.surfaceVariant; Cell = sc.secondaryContainer
+        Txt = sc.onSurface; Muted = sc.onSurfaceVariant; AccentCur = sc.primary
+    } else {
+        Bg = Bg0; Panel = Panel0; Cell = Cell0; Txt = Txt0; Muted = Muted0
+        AccentCur = Accent0
+    }
+    return AccentCur
+}
 val FieldShape = RoundedCornerShape(16.dp)
 @Composable
 fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Accent0, unfocusedBorderColor = Muted.copy(alpha = 0.55f),
-    focusedLabelColor = Accent0, unfocusedLabelColor = Muted,
-    cursorColor = Accent0, focusedTextColor = Txt, unfocusedTextColor = Txt)
+    focusedBorderColor = AccentCur, unfocusedBorderColor = Muted.copy(alpha = 0.55f),
+    focusedLabelColor = AccentCur, unfocusedLabelColor = Muted,
+    cursorColor = AccentCur, focusedTextColor = Txt, unfocusedTextColor = Txt)
 
 class MainActivity : FragmentActivity() {
     val oauthCode = mutableStateOf<String?>(null)
@@ -111,8 +122,7 @@ fun EmAiApp(activity: MainActivity) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var dynamic by remember { mutableStateOf(Store.setting(ctx, "dynamic", true)) }
-    val accent = if (dynamic && Build.VERSION.SDK_INT >= 31)
-        dynamicDarkColorScheme(ctx).primary else Accent0
+    val accent = remember(dynamic) { applyDynamic(ctx, dynamic) }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
 
     var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
@@ -139,7 +149,6 @@ fun EmAiApp(activity: MainActivity) {
     var checked by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var undoMsg by remember { mutableStateOf<Msg?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
-    var locked by remember { mutableStateOf(Store.pin(ctx).isNotEmpty()) }
     var reading by remember { mutableStateOf<Msg?>(null) }
     var readingBody by remember { mutableStateOf<String?>(null) }
 
@@ -217,9 +226,7 @@ fun EmAiApp(activity: MainActivity) {
 
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Bg, surface = Panel)) {
         Box(Modifier.fillMaxSize().background(Bg)) {
-            if (locked) {
-                LockScreen(accent, activity) { locked = false }
-            } else if (reading != null) {
+            if (reading != null) {
                 val m = reading!!
                 Column(Modifier.fillMaxSize().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,8 +280,6 @@ fun EmAiApp(activity: MainActivity) {
                     onNotif = { notif = it; Store.setSetting(ctx, "notif", it) },
                     onBackup = { exportLauncher.launch("emai-backup.json") },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                    onSetPin = { Store.setPin(ctx, it); toast = if (it.isEmpty()) "Kunci app mati" else "PIN tersimpan" },
-                    hasPin = Store.pin(ctx).isNotEmpty(),
                 )
             } else if (compose != null) {
                 ComposeScreen(accent, compose!!,
@@ -866,10 +871,8 @@ fun MsgRow(
 fun SettingsScreen(
     accent: Color, dynamic: Boolean, notif: Boolean,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
-    onBackup: () -> Unit, onRestore: () -> Unit, onSetPin: (String) -> Unit,
-    hasPin: Boolean,
+    onBackup: () -> Unit, onRestore: () -> Unit,
 ) {
-    var pinOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -909,51 +912,8 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 SettingRow(Icons.Filled.Palette, "Tema warna dinamis", null, dynamic, onDynamic)
                 SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif)
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                        .clickable { pinOpen = true }.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Icon(Icons.Filled.Lock, null, tint = Txt, modifier = Modifier.size(20.dp))
-                    Column {
-                        Text("Kunci app", color = Txt, fontSize = 14.sp)
-                        Text(if (hasPin) "PIN aktif — klik buat ganti/hapus"
-                        else "PIN / sidik jari", color = Muted, fontSize = 12.sp)
-                    }
-                }
             }
         }
-    }
-    if (pinOpen) {
-        var pin by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pinOpen = false }, containerColor = Cell,
-            title = { Text("Kunci app (PIN)", color = Txt) },
-            text = {
-                Column {
-                    OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
-                        label = { Text("PIN baru (min 4 digit)") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), shape = FieldShape, colors = fieldColors())
-                    Text("Sidik jari bisa dipakai di layar kunci bila PIN aktif.",
-                        color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (pin.length >= 4) { onSetPin(pin); pinOpen = false }
-                }) { Text("Simpan", color = accent) }
-            },
-            dismissButton = {
-                Row {
-                    if (hasPin) TextButton(onClick = { onSetPin(""); pinOpen = false }) {
-                        Text("Hapus PIN", color = Color(0xFFFF8A80))
-                    }
-                    TextButton(onClick = { pinOpen = false }) { Text("Batal", color = Muted) }
-                }
-            },
-        )
     }
 }
 
@@ -1074,51 +1034,4 @@ fun AddAccountDialog(
             TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }
         },
     )
-}
-
-@Composable
-fun LockScreen(accent: Color, activity: FragmentActivity, onUnlock: () -> Unit) {
-    val ctx = LocalContext.current
-    var pin by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf(false) }
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(Icons.Filled.Lock, null, tint = accent, modifier = Modifier.size(44.dp))
-        Spacer(Modifier.height(16.dp))
-        Text("EmAi terkunci", color = Txt, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
-            label = { Text("PIN") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), shape = FieldShape, colors = fieldColors())
-        if (err) Text("PIN salah", color = Color(0xFFFF8A80), fontSize = 12.sp,
-            modifier = Modifier.padding(top = 8.dp))
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = { if (pin == Store.pin(ctx)) onUnlock() else err = true },
-            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
-        ) { Text("Buka") }
-        Spacer(Modifier.height(8.dp))
-        TextButton(onClick = {
-            val bm = BiometricManager.from(ctx)
-            if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
-                BiometricManager.BIOMETRIC_SUCCESS) {
-                val prompt = BiometricPrompt(activity,
-                    ContextCompat.getMainExecutor(ctx),
-                    object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(
-                            result: BiometricPrompt.AuthenticationResult) { onUnlock() }
-                    })
-                prompt.authenticate(
-                    BiometricPrompt.PromptInfo.Builder()
-                        .setTitle("Buka EmAi")
-                        .setNegativeButtonText("Pakai PIN")
-                        .build()
-                )
-            }
-        }) { Text("Pakai sidik jari", color = accent) }
-    }
 }
