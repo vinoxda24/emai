@@ -1534,8 +1534,8 @@ object OtpBubble {
                     as android.view.WindowManager
                 view?.let { runCatching { wm.removeView(it) } }
                 val d = app.resources.displayMetrics.density
-                // Bubble tinggal kode OTP saja melayang transparan
-                // (Bos: background + logo dibuang).
+                // Bubble kode OTP saja, logo dibuang, background
+                // dipresisikan pas ukuran kode (Bos).
                 // Kode penuh 6-8 digit satu baris: dulu "OTP 492817"
                 // di box sempit ke-wrap jadi tampil "4928" saja.
                 // Lebar tetap 180dp + auto-size, tidak kepotong.
@@ -1548,22 +1548,23 @@ object OtpBubble {
                     maxLines = 1
                     setSingleLine(true)
                     includeFontPadding = false
-                    setTextColor(0xFFECE9F7.toInt())
-                    setShadowLayer(6f, 0f, 2f, 0xCC000000.toInt())
+                    setTextColor(0xFF171423.toInt())
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     gravity = android.view.Gravity.CENTER
                     layoutParams = android.widget.LinearLayout.LayoutParams(
-                        (180 * d).toInt(),
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
-                    setPadding((8 * d).toInt(), (6 * d).toInt(),
-                        (8 * d).toInt(), 0)
                 }
                 val box = android.widget.LinearLayout(app).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     gravity = android.view.Gravity.CENTER_HORIZONTAL
-                    setPadding((10 * d).toInt(), (10 * d).toInt(),
-                        (10 * d).toInt(), (4 * d).toInt())
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    setPadding((16 * d).toInt(), (8 * d).toInt(),
+                        (16 * d).toInt(), (8 * d).toInt())
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 999 * d
+                        setColor(0xFFB7A6FF.toInt())
+                    }
+                    elevation = 8 * d
                     addView(tv)
                     setOnClickListener {
                         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE)
