@@ -242,7 +242,7 @@ fun EmAiApp(activity: MainActivity) {
     var bubble by remember { mutableStateOf(Store.setting(ctx, "bubble", false)) }
     var accCols by remember { mutableStateOf(
         ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
-            .getInt("acc_cols", 4).coerceIn(2, 5)) }
+            .getInt("acc_cols", 4).coerceIn(2, 6)) }
     // Indikator realtime: 0 abu (mati), 1 merah (putus/nyambung), 2 hijau (aktif)
     var rtState by remember { mutableStateOf(0) }
     LaunchedEffect(notif, realtime) {
@@ -1589,7 +1589,7 @@ fun SettingsScreen(
                     Text("Kolom list akun", color = Txt, fontSize = 14.sp,
                         modifier = Modifier.weight(1f))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(2, 3, 4, 5).forEach { n ->
+                        listOf(2, 3, 4, 5, 6).forEach { n ->
                             Box(Modifier.size(32.dp).clip(CircleShape)
                                 .background(if (n == accCols) accent else Cell)
                                 .clickable { onAccCols(n) },
