@@ -56,6 +56,9 @@ class ImapClient(private val acc: Account) {
     private var input: BufferedInputStream? = null
     private var writer: OutputStreamWriter? = null
     private var tag = 0
+    @Volatile private var sock: java.net.Socket? = null
+
+    fun close() { runCatching { sock?.close() } }
 
     // Baca per byte: ukuran literal IMAP {n} itu BYTE, bukan char.
     // Baca pakai Reader char bikin body ber-UTF-8 (emoji/aksen) nyangkut
@@ -91,11 +94,12 @@ class ImapClient(private val acc: Account) {
     }
 
     private fun connect() {
-        val sock = SSLSocketFactory.getDefault().createSocket()
-        sock.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
-        sock.soTimeout = 30000
-        input = BufferedInputStream(sock.getInputStream())
-        writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
+        val sk = SSLSocketFactory.getDefault().createSocket()
+        sock = sk
+        sk.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
+        sk.soTimeout = 30000
+        input = BufferedInputStream(sk.getInputStream())
+        writer = OutputStreamWriter(sk.getOutputStream(), Charsets.UTF_8)
         val greet = readLine() // greeting
         if (greet.contains("BYE", true)) throw Exception("Server menolak koneksi: $greet")
         if (acc.refreshToken.isNotBlank()) {
@@ -172,14 +176,88 @@ class ImapClient(private val acc: Account) {
         connect()
         try {
             val (_, exists) = selectFirst(label)
-            if (exists == 0) return emptyList()
-            val from = maxOf(1, exists - limit + 1)
-            val lines = cmd(
-                "FETCH $from:$exists (UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
-            )
-            val msgs = lines.filter { it.contains(" FETCH ") }.mapNotNull { parseMsg(it) }
-            return msgs.newestFirst()
+            return fetchLatest(exists, limit)
         } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    /** Header email terbaru; koneksi harus sudah SELECT folder. */
+    private fun fetchLatest(exists: Int, limit: Int = 10): List<Msg> {
+        if (exists == 0) return emptyList()
+        val from = maxOf(1, exists - limit + 1)
+        val lines = cmd(
+            "FETCH $from:$exists (UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)])"
+        )
+        return lines.filter { it.contains(" FETCH ") }
+            .mapNotNull { parseMsg(it) }.newestFirst()
+    }
+
+    /**
+     * Pantau INBOX via IMAP IDLE: server mendorong "* n EXISTS" begitu
+     * email masuk, jadi notifikasi keluar dalam hitungan detik tanpa
+     * polling. Tiap 8 menit IDLE diulang (NOOP) biar koneksi/NAT ngga
+     * dianggap mati. onFresh dipanggil dengan email baru + isi (buat OTP
+     * yang kodenya cuma di body). Blokir sampai shouldRun() false / error.
+     */
+    fun watchInbox(
+        initialLastUid: Long,
+        shouldRun: () -> Boolean,
+        onFresh: (List<Pair<Msg, String>>) -> Unit,
+    ) {
+        connect()
+        try {
+            var (_, exists) = selectFirst("Inbox")
+            var lastUid = initialLastUid
+            fun checkFresh() {
+                val msgs = fetchLatest(exists)
+                val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
+                if (lastUid == 0L) { lastUid = maxUid; return }
+                val fresh = msgs.filter { it.uid > lastUid && !it.seen }
+                if (maxUid > lastUid) lastUid = maxUid
+                if (fresh.isNotEmpty()) onFresh(fresh.take(5).map { m ->
+                    m to if (extractOtp(m.subject) == null)
+                        runCatching { fetchBodyLocked(m.uid) }.getOrDefault("")
+                    else ""
+                })
+            }
+            checkFresh() // email yang masuk selagi service mati
+            while (shouldRun()) {
+                val t = "A${++tag}"
+                writer!!.write("$t IDLE\r\n"); writer!!.flush()
+                sock?.soTimeout = 8 * 60 * 1000
+                var changed = false
+                var idleEnded = false
+                try {
+                    while (shouldRun()) {
+                        val line = readLine()
+                        when {
+                            line.startsWith("+") -> Unit // "+ idling"
+                            line.startsWith("* BYE", true) ->
+                                throw Exception(line.removePrefix("* ").take(160))
+                            line.contains(" EXISTS") || line.contains(" RECENT") -> {
+                                changed = true; break
+                            }
+                            line.startsWith("$t ") -> { idleEnded = true; break }
+                        }
+                    }
+                } catch (_: java.net.SocketTimeoutException) {
+                    // keepalive: akhiri IDLE, NOOP, IDLE lagi
+                }
+                sock?.soTimeout = 30000
+                if (!idleEnded) {
+                    writer!!.write("DONE\r\n"); writer!!.flush()
+                    while (true) {
+                        val line = readLine()
+                        if (line.contains(" EXISTS")) changed = true
+                        if (line.startsWith("$t ")) break
+                    }
+                }
+                if (!shouldRun()) break
+                if (changed) {
+                    exists = selectFirst("Inbox").second
+                    checkFresh()
+                } else cmd("NOOP")
+            }
+        } finally { close() }
     }
 
     private fun parseMsg(line: String): Msg? {
@@ -296,6 +374,12 @@ class ImapClient(private val acc: Account) {
         connect()
         try {
             selectFirst(label)
+            return fetchBodyLocked(uid)
+        } finally { runCatching { cmd("LOGOUT") } }
+    }
+
+    /** Isi email; koneksi harus sudah SELECT folder. */
+    private fun fetchBodyLocked(uid: Long): String {
             val lines = cmd("UID FETCH $uid (BODY.PEEK[TEXT])")
             val raw = lines.joinToString("\n")
             val start = raw.indexOf("\n", raw.indexOf("{"))
@@ -309,7 +393,6 @@ class ImapClient(private val acc: Account) {
             val fBody = (if (fStart >= 0) full.substring(fStart + 1) else full)
                 .removeSuffix(")").trim()
             return extractText(fBody).take(20000)
-        } finally { runCatching { cmd("LOGOUT") } }
     }
 
     /** Ambil teks terbaca dari MIME: text/plain dulu, lalu text/html

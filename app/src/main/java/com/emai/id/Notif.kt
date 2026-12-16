@@ -1,13 +1,19 @@
 package com.emai.id
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -17,11 +23,20 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
-/** Notifikasi email masuk: cek berkala IMAP akun aktif (15 menit, batas
- *  minimum WorkManager), notifikasi Android bila ada email baru belum dibaca. */
+/**
+ * Notifikasi email masuk real-time: foreground service memegang koneksi
+ * IMAP IDLE per akun (semua akun yang notifikasinya hidup), server
+ * mendorong email baru dalam hitungan detik. Jauh lebih hemat baterai
+ * daripada polling 1 menit (tiap polling = TLS + login ulang per akun).
+ * WorkManager 15 menit tetap jalan sebagai cadangan bila service dimatikan
+ * sistem/TECNO battery saver.
+ * Kode OTP langsung tampil di judul notifikasi + tombol Salin kode.
+ */
 object MailNotif {
     private const val WORK = "emai-mail-check"
     private const val CHANNEL = "emai_mail"
+    private const val CHANNEL_OTP = "emai_otp"
+    private const val CHANNEL_WATCH = "emai_watch"
 
     fun schedule(ctx: Context) {
         val req = PeriodicWorkRequestBuilder<MailCheckWorker>(15, TimeUnit.MINUTES)
@@ -29,45 +44,95 @@ object MailNotif {
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             ).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
-            WORK, ExistingPeriodicWorkPolicy.KEEP, req
+            WORK, ExistingPeriodicWorkPolicy.UPDATE, req
         )
+        runCatching {
+            ContextCompat.startForegroundService(
+                ctx, Intent(ctx, MailWatchService::class.java))
+        }
     }
 
     fun cancel(ctx: Context) {
         WorkManager.getInstance(ctx).cancelUniqueWork(WORK)
+        ctx.stopService(Intent(ctx, MailWatchService::class.java))
     }
 
-    fun notifyNew(ctx: Context, acc: Account, msgs: List<Msg>) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Email masuk", NotificationManager.IMPORTANCE_DEFAULT)
-            )
-        }
+    private fun ensureChannels(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Email masuk",
+                NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_OTP, "Kode OTP",
+                NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_WATCH, "Pemantau email",
+                NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun watchNotification(ctx: Context): Notification {
+        ensureChannels(ctx)
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(ctx, CHANNEL_WATCH)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle("EmAi memantau email")
+            .setContentText("Kode OTP langsung muncul di sini")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    fun lastUid(ctx: Context, acc: Account): Long =
+        ctx.getSharedPreferences("emai_notif", Context.MODE_PRIVATE)
+            .getLong("last_uid_${acc.id}", 0L)
+
+    fun saveLastUid(ctx: Context, acc: Account, uid: Long) {
+        if (uid > lastUid(ctx, acc))
+            ctx.getSharedPreferences("emai_notif", Context.MODE_PRIVATE)
+                .edit().putLong("last_uid_${acc.id}", uid).apply()
+    }
+
+    fun notifyNew(ctx: Context, acc: Account, msgs: List<Msg>,
+                  bodies: Map<Long, String> = emptyMap()) {
+        ensureChannels(ctx)
         val open = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val nm = NotificationManagerCompat.from(ctx)
-        msgs.take(3).forEach { m ->
-            val builder = NotificationCompat.Builder(ctx, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_email)
-                .setContentTitle(m.from.ifBlank { acc.email })
-                .setContentText(m.subject.ifBlank { "(tanpa subjek)" })
-                .setContentIntent(open)
-                .setAutoCancel(true)
-            extractOtp(m.subject)?.let { code ->
+        msgs.take(5).forEach { m ->
+            val code = extractOtp(m.subject, bodies[m.uid] ?: "")
+            val builder = if (code != null) {
                 val copy = PendingIntent.getBroadcast(
-                    ctx, code.hashCode(),
+                    ctx, (acc.id + m.uid).hashCode(),
                     Intent(ctx, CopyOtpReceiver::class.java).putExtra("otp", code),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-                builder.addAction(android.R.drawable.ic_menu_edit,
-                    "Salin kode $code", copy)
+                NotificationCompat.Builder(ctx, CHANNEL_OTP)
+                    .setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setContentTitle("Kode OTP: $code")
+                    .setContentText("${m.from} • ${acc.email}")
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(
+                        "Kode OTP: $code\n${m.subject}\n${m.from} → ${acc.email}"))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .addAction(android.R.drawable.ic_menu_edit, "Salin kode", copy)
+            } else {
+                NotificationCompat.Builder(ctx, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setContentTitle(m.from.ifBlank { acc.email })
+                    .setContentText(m.subject.ifBlank { "(tanpa subjek)" })
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(
+                        "${m.subject}\n${acc.email}"))
             }
-            val n = builder.build()
-            try { nm.notify((acc.id.hashCode() + m.uid).toInt(), n) } catch (_: SecurityException) { }
+            val n = builder.setContentIntent(open).setAutoCancel(true).build()
+            try { nm.notify((acc.id.hashCode() + m.uid).toInt(), n) }
+            catch (_: SecurityException) { }
         }
-        if (msgs.size > 3) {
+        if (msgs.size > 5) {
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle("EmAi")
@@ -78,39 +143,150 @@ object MailNotif {
     }
 }
 
+/**
+ * Foreground service pemantau IMAP IDLE semua akun. Supervisor mengecek
+ * daftar akun tiap menit: akun ditambah/dihapus/notifikasi per akun
+ * diubah -> watcher dibangun ulang tanpa perlu restart app.
+ * Koneksi putus -> sambung lagi sesudah 20 detik.
+ */
+class MailWatchService : Service() {
+    @Volatile private var running = false
+    @Volatile private var signature = ""
+    private var clients = mutableListOf<ImapClient>()
+    private var threads = mutableListOf<Thread>()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Store.setting(this, "notif", true)) {
+            stopSelf(); return START_NOT_STICKY
+        }
+        val notif = MailNotif.watchNotification(this)
+        if (Build.VERSION.SDK_INT >= 34)
+            startForeground(9001, notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(9001, notif)
+        if (!running) {
+            running = true
+            Thread { supervise() }.apply { isDaemon = true }.start()
+        }
+        return START_STICKY
+    }
+
+    private fun accounts(): List<Account> =
+        Store.loadAccounts(this).filter { it.notif }
+
+    private fun sigOf(list: List<Account>): String = list.joinToString("|") {
+        "${it.id}:${it.email}:${it.refreshToken.hashCode()}:${it.pass.hashCode()}"
+    }
+
+    private fun supervise() {
+        while (running) {
+            val list = accounts()
+            val sig = sigOf(list)
+            if (sig != signature) {
+                signature = sig
+                stopWatchers()
+                list.forEach { acc -> startWatcher(acc, sig) }
+            }
+            var slept = 0
+            while (running && slept < 60_000) { Thread.sleep(1000); slept += 1000 }
+        }
+    }
+
+    private fun startWatcher(acc: Account, sig: String) {
+        val t = Thread {
+            while (running && signature == sig) {
+                val client = ImapClient(acc)
+                synchronized(clients) { clients.add(client) }
+                try {
+                    client.watchInbox(
+                        MailNotif.lastUid(this, acc),
+                        shouldRun = { running && signature == sig },
+                    ) { fresh ->
+                        fresh.maxOfOrNull { it.first.uid }?.let {
+                            MailNotif.saveLastUid(this, acc, it) }
+                        MailNotif.notifyNew(this, acc,
+                            fresh.map { it.first },
+                            fresh.associate { it.first.uid to it.second })
+                    }
+                } catch (_: Exception) {
+                    // jaringan/server putus: tunggu lalu sambung lagi
+                } finally {
+                    synchronized(clients) { clients.remove(client) }
+                    client.close()
+                }
+                var slept = 0
+                while (running && signature == sig && slept < 20_000) {
+                    Thread.sleep(1000); slept += 1000
+                }
+            }
+        }
+        t.isDaemon = true
+        synchronized(threads) { threads.add(t) }
+        t.start()
+    }
+
+    private fun stopWatchers() {
+        synchronized(clients) { clients.forEach { it.close() }; clients.clear() }
+        synchronized(threads) { threads.clear() }
+    }
+
+    override fun onDestroy() {
+        running = false
+        stopWatchers()
+        super.onDestroy()
+    }
+}
+
+/** Sesudah HP restart: hidupkan lagi pemantau (WorkManager pasti jalan,
+ *  foreground service dicoba; bila ditolak sistem, jalan lagi pas app dibuka). */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED &&
+            Store.setting(ctx, "notif", true)) MailNotif.schedule(ctx)
+    }
+}
+
+/** Cadangan 15 menit: cek SEMUA akun, bukan cuma akun aktif. */
 class MailCheckWorker(ctx: Context, params: WorkerParameters) :
     CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         if (!Store.setting(ctx, "notif", true)) return Result.success()
-        val accounts = Store.loadAccounts(ctx)
-        val acc = accounts.firstOrNull { it.id == Store.activeId(ctx) }
-            ?: accounts.firstOrNull() ?: return Result.success()
-        return try {
-            val msgs = ImapClient(acc).fetch("Inbox")
-            val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
-            val prefs = ctx.getSharedPreferences("emai_notif", Context.MODE_PRIVATE)
-            val key = "last_uid_${acc.id}"
-            val last = prefs.getLong(key, 0L)
-            if (last == 0L) {
-                // Pertama kali: jadikan baseline, jangan notifikasi email lama
-                prefs.edit().putLong(key, maxUid).apply()
-            } else if (maxUid > last) {
-                val fresh = msgs.filter { it.uid > last && !it.seen }
-                if (fresh.isNotEmpty()) MailNotif.notifyNew(ctx, acc, fresh)
-                prefs.edit().putLong(key, maxUid).apply()
-            }
-            Result.success()
-        } catch (_: Exception) {
-            Result.retry()
+        var anyFail = false
+        for (acc in Store.loadAccounts(ctx).filter { it.notif }) {
+            try {
+                val msgs = ImapClient(acc).fetch("Inbox")
+                val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
+                val last = MailNotif.lastUid(ctx, acc)
+                if (last == 0L) {
+                    MailNotif.saveLastUid(ctx, acc, maxUid)
+                } else if (maxUid > last) {
+                    val fresh = msgs.filter { it.uid > last && !it.seen }
+                    if (fresh.isNotEmpty()) {
+                        val bodies = fresh.take(5)
+                            .filter { extractOtp(it.subject) == null }
+                            .associate { m ->
+                                m.uid to runCatching {
+                                    ImapClient(acc).fetchBody("Inbox", m.uid)
+                                }.getOrDefault("")
+                            }
+                        MailNotif.notifyNew(ctx, acc, fresh, bodies)
+                    }
+                    MailNotif.saveLastUid(ctx, acc, maxUid)
+                }
+            } catch (_: Exception) { anyFail = true }
         }
+        return if (anyFail) Result.retry() else Result.success()
     }
 }
 
 /** Deteksi kode OTP 4-8 digit dengan konteks OTP/verifikasi/kode. */
 fun extractOtp(subject: String, body: String = ""): String? {
     val text = "$subject\n$body"
-    val ctx = "(?:otp|verifikasi|verification|kode|code|pin|sandi sekali)"
+    val ctx = "(?:otp|verifikasi|verification|kode keamanan|security code|" +
+        "kode|code|pin|passcode|one[- ]time|sandi sekali)"
     Regex("(?i)$ctx[^0-9]{0,40}([0-9]{4,8})\\b").find(text)?.let {
         return it.groupValues[1]
     }
@@ -123,7 +299,7 @@ fun extractOtp(subject: String, body: String = ""): String? {
     return null
 }
 
-class CopyOtpReceiver : android.content.BroadcastReceiver() {
+class CopyOtpReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val code = intent.getStringExtra("otp") ?: return
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
