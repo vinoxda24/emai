@@ -733,7 +733,7 @@ fun EmAiApp(activity: MainActivity) {
                     })
                 }
 
-                // Drawer melayang di bawah
+                // Drawer melayang di atas burger (burger kelihatan penuh)
                 AnimatedVisibility(
                     visible = drawerOpen,
                     enter = slideInHorizontally(tween(320)) { -it } + fadeIn(tween(320)),
@@ -741,7 +741,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Column(
-                        Modifier.padding(start = 10.dp, bottom = 10.dp),
+                        Modifier.padding(start = 10.dp, bottom = 80.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
@@ -823,7 +823,7 @@ fun EmAiApp(activity: MainActivity) {
 
                 // List akun muncul di ATAS panel menu (drawer tetap tampil,
                 // panel akun tetap di bawah menu), jangan mojok di bawah layar.
-                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 10.
+                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 80 (di atas burger).
                 AnimatedVisibility(
                     visible = sheetOpen,
                     enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
@@ -831,7 +831,7 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 208.dp).width(240.dp)
+                        Modifier.padding(start = 10.dp, bottom = 278.dp).width(240.dp)
                             .clip(FieldShape).background(Panel).padding(10.dp)
                     ) {
                         Column {
