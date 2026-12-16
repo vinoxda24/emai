@@ -113,6 +113,11 @@ object MailNotif {
             compareByDescending<Msg> {
                 extractOtp(it.subject, bodies[it.uid] ?: "") != null
             }.thenByDescending { it.uid })
+        // Bubble OTP dipicu duluan, sebelum notifikasi email biasa,
+        // biar ngga ketimbun/kehabisan slot take(5) pas banjir email.
+        ordered.firstNotNullOfOrNull {
+            extractOtp(it.subject, bodies[it.uid] ?: "")
+        }?.let { OtpBubble.show(ctx, it) }
         ordered.take(5).forEach { m ->
             val code = extractOtp(m.subject, bodies[m.uid] ?: "")
             val builder = if (code != null) {
@@ -137,7 +142,6 @@ object MailNotif {
                     .setStyle(NotificationCompat.BigTextStyle().bigText(
                         "${m.subject}\n${acc.email}"))
             }
-            if (code != null) OtpBubble.show(ctx, code)
             val n = builder.setContentIntent(open).setAutoCancel(true).build()
             try { nm.notify((acc.id.hashCode() + m.uid).toInt(), n) }
             catch (_: SecurityException) { }
@@ -371,19 +375,47 @@ object OtpBubble {
                     as android.view.WindowManager
                 view?.let { runCatching { wm.removeView(it) } }
                 val d = ctx.resources.displayMetrics.density
+                // Bubble lingkaran pakai gambar mail (icon app), kode di
+                // bawahnya, klik di mana saja = salin kode.
+                val bmp = android.graphics.BitmapFactory.decodeResource(
+                    ctx.resources, R.drawable.mail_icon)
+                val circle = android.graphics.Bitmap.createBitmap(
+                    bmp.width, bmp.height, android.graphics.Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(circle).apply {
+                    val paint = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = android.graphics.BitmapShader(
+                            bmp, android.graphics.Shader.TileMode.CLAMP,
+                            android.graphics.Shader.TileMode.CLAMP)
+                    }
+                    drawCircle(bmp.width / 2f, bmp.height / 2f,
+                        minOf(bmp.width, bmp.height) / 2f, paint)
+                }
+                val img = android.widget.ImageView(ctx).apply {
+                    setImageBitmap(circle)
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        (72 * d).toInt(), (72 * d).toInt())
+                }
                 val tv = android.widget.TextView(ctx).apply {
                     text = "OTP $code\nketuk buat salin"
-                    textSize = 17f
+                    textSize = 16f
                     setTextColor(0xFF171423.toInt())
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     gravity = android.view.Gravity.CENTER
-                    setPadding((20 * d).toInt(), (14 * d).toInt(),
-                        (20 * d).toInt(), (14 * d).toInt())
+                    setPadding((16 * d).toInt(), (8 * d).toInt(),
+                        (16 * d).toInt(), (10 * d).toInt())
+                }
+                val box = android.widget.LinearLayout(ctx).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER_HORIZONTAL
+                    setPadding((10 * d).toInt(), (10 * d).toInt(),
+                        (10 * d).toInt(), (4 * d).toInt())
                     background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = 28 * d
+                        cornerRadius = 32 * d
                         setColor(0xFFB7A6FF.toInt())
                     }
                     elevation = 12 * d
+                    addView(img); addView(tv)
                     setOnClickListener {
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
@@ -402,13 +434,15 @@ object OtpBubble {
                     android.view.WindowManager.LayoutParams.WRAP_CONTENT,
                     android.view.WindowManager.LayoutParams.WRAP_CONTENT,
                     type,
-                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        @Suppress("DEPRECATION")
+                        android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                     android.graphics.PixelFormat.TRANSLUCENT).apply {
                     gravity = android.view.Gravity.TOP or android.view.Gravity.END
                     x = (16 * d).toInt(); y = (110 * d).toInt()
                 }
-                wm.addView(tv, lp)
-                view = tv
+                wm.addView(box, lp)
+                view = box
                 handler.postDelayed({ hide(ctx) }, 30_000)
             }
         }
