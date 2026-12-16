@@ -75,8 +75,8 @@ import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
 
-val Bg0 = Color(0xFF1A1726); val Panel0 = Color(0xFF262138)
-val Cell0 = Color(0xFF2B2542); val Txt0 = Color(0xFFECE9F7)
+val Bg0 = Color(0xFF171423); val Panel0 = Color(0xFF211C33)
+val Cell0 = Color(0xFF292141); val Txt0 = Color(0xFFECE9F7)
 val Muted0 = Color(0xFFA79FC4); val Accent0 = Color(0xFFB7A6FF)
 var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
 var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
