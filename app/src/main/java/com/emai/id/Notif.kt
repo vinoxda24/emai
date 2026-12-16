@@ -34,8 +34,9 @@ import java.util.concurrent.TimeUnit
  * (INBOX saja), timer dari alarm wakeup gabungan + keepalive
  * adaptif per jaringan (pola studi Plico, kode sendiri). IDLE
  * lama abort karena timer in-process membeku saat Doze dan socket
- * diam di-abort TECNO/NAT. Polling 20 detik koneksi singkat tetap
- * cadangan selama IDLE gagal/backoff. WorkManager 15 menit
+ * diam di-abort TECNO/NAT. Polling 25 detik koneksi singkat jalan
+ * independen selalu (jalur utama andal, pola studi FairEmail);
+ * IDLE hanya mempercepat. WorkManager 15 menit
  * cadangan terakhir bila service dimatikan sistem.
  * Kode OTP langsung tampil di judul notifikasi + tombol Salin kode.
  */
@@ -106,6 +107,12 @@ object MailNotif {
     fun lastUid(ctx: Context, acc: Account): Long =
         ctx.getSharedPreferences("emai_notif", Context.MODE_PRIVATE)
             .getLong("last_uid_${acc.id}", 0L)
+
+    // Kunci per akun: IDLE + polling independen + worker tidak boleh
+    // membaca lastUid yang sama lalu menotifikasi email yang sama dua kali.
+    private val checkLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    fun checkLock(acc: Account): Any =
+        checkLocks.getOrPut(acc.id) { Any() }
 
     fun saveLastUid(ctx: Context, acc: Account, uid: Long) {
         if (uid > lastUid(ctx, acc))
@@ -273,6 +280,10 @@ class MailWatchService : Service() {
         /** Push terdegradasi: optimasi baterai aktif / exact alarm
          *  ditolak, keepalive bisa meleset. Ditampilkan jujur. */
         @Volatile var degraded = false
+        /** Status per akun buat Pengaturan: satu baris per akun
+         *  (tersambung/putus, jam cek/poll, lastUid, error). */
+        val statusByAccount =
+            java.util.concurrent.ConcurrentHashMap<String, String>()
         @Volatile private var instance: MailWatchService? = null
 
         fun onAlarmWake(ctx: Context) {
@@ -286,12 +297,13 @@ class MailWatchService : Service() {
         }
     }
 
-    private enum class DoneReason { EXISTS, KEEPALIVE, OAUTH, NETWORK }
+    private enum class DoneReason { EXISTS, KEEPALIVE, OAUTH, NETWORK, NOOP }
 
     private class WatcherState(val acc: Account) {
         @Volatile var client: ImapClient? = null
         @Volatile var reason: DoneReason? = null
         @Volatile var keepaliveDue = 0L   // elapsedRealtime
+        @Volatile var noopDue = 0L        // elapsedRealtime, restart IDLE 4 mnt
         @Volatile var oauthDue = 0L       // elapsedRealtime
         @Volatile var retryDue = 0L       // elapsedRealtime, backoff
         @Volatile var netKey = ""
@@ -309,6 +321,10 @@ class MailWatchService : Service() {
     private var threads = mutableListOf<Thread>()
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var debounceUntil = 0L
+    @Volatile private var currentNetwork: Network? = null
+    @Volatile private var currentValidated = false
+    @Volatile private var currentBlocked = false
+    @Volatile private var nextPollDue = 0L  // elapsedRealtime
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -332,6 +348,7 @@ class MailWatchService : Service() {
             running = true
             registerNetworkCallback()
             Thread { supervise() }.apply { isDaemon = true }.start()
+            Thread { pollLoop() }.apply { isDaemon = true }.start()
         }
         if (intent?.getBooleanExtra("wake", false) == true) handleWake()
         return START_STICKY
@@ -393,23 +410,48 @@ class MailWatchService : Service() {
     private fun registerNetworkCallback() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
             as ConnectivityManager
+        // Catat jaringan awal: callback pertama onAvailable buat
+        // jaringan yang sama bukan alasan reconnect.
+        currentNetwork = cm.activeNetwork
+        currentValidated = currentNetwork?.let { net ->
+            cm.getNetworkCapabilities(net)?.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } ?: false
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = onNetworkBack()
+            override fun onAvailable(network: Network) {
+                // Reconnect hanya bila jaringan benar-benar berganti.
+                if (network != currentNetwork) {
+                    currentNetwork = network
+                    currentValidated = false
+                    currentBlocked = false
+                    onNetworkBack()
+                }
+            }
             override fun onCapabilitiesChanged(
                 network: Network, caps: NetworkCapabilities) {
-                if (caps.hasCapability(
-                        NetworkCapabilities.NET_CAPABILITY_VALIDATED))
-                    onNetworkBack()
+                if (network != currentNetwork) return
+                val validated = caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                // Abaikan churn capability; hanya transisi
+                // VALIDATED false->true yang berarti jaringan balik.
+                if (validated && !currentValidated) onNetworkBack()
+                currentValidated = validated
             }
             override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
-                if (!blocked) onNetworkBack()
+                if (network != currentNetwork) return
+                if (!blocked && currentBlocked) onNetworkBack()
+                currentBlocked = blocked
             }
             override fun onLost(network: Network) {
-                if (cm.activeNetwork == null) {
-                    networkUp = false
-                    // Jaringan hilang: tutup socket, parkir sampai balik.
-                    synchronized(states) {
-                        states.values.forEach { it.client?.close() }
+                if (network == currentNetwork) {
+                    currentNetwork = null
+                    currentValidated = false
+                    if (cm.activeNetwork == null) {
+                        networkUp = false
+                        // Jaringan hilang: tutup socket, parkir sampai balik.
+                        synchronized(states) {
+                            states.values.forEach { it.client?.close() }
+                        }
                     }
                 }
             }
@@ -420,8 +462,11 @@ class MailWatchService : Service() {
 
     private fun onNetworkBack() {
         val now = SystemClock.elapsedRealtime()
-        if (now < debounceUntil) return
-        debounceUntil = now + 2000 // debounce 2 detik
+        val wasDown = !networkUp
+        // Debounce 10 detik; jaringan yang tadi hilang total
+        // boleh langsung reconnect tanpa menunggu debounce.
+        if (!wasDown && now < debounceUntil) return
+        debounceUntil = now + 10_000
         networkUp = true
         reconnectGen++
         // Jaringan baru: reset backoff, reconnect sekarang juga.
@@ -452,8 +497,8 @@ class MailWatchService : Service() {
         val now = SystemClock.elapsedRealtime()
         val dues = synchronized(states) {
             states.values.flatMap {
-                listOf(it.keepaliveDue, it.oauthDue, it.retryDue)
-            }
+                listOf(it.keepaliveDue, it.noopDue, it.oauthDue, it.retryDue)
+            } + listOf(nextPollDue)
         }.filter { it > now }
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = wakePendingIntent()
@@ -485,9 +530,13 @@ class MailWatchService : Service() {
                 val client = st.client ?: return@forEach
                 val oauthDue = st.oauthDue in 1..now
                 val keepDue = st.keepaliveDue in 1..now
-                if (oauthDue || keepDue) {
-                    st.reason = if (oauthDue) DoneReason.OAUTH
-                        else DoneReason.KEEPALIVE
+                val noopDue = st.noopDue in 1..now
+                if (oauthDue || keepDue || noopDue) {
+                    st.reason = when {
+                        oauthDue -> DoneReason.OAUTH
+                        keepDue -> DoneReason.KEEPALIVE
+                        else -> DoneReason.NOOP
+                    }
                     runCatching { client.sendDone() }
                         .onFailure { client.close() }
                 }
@@ -498,6 +547,26 @@ class MailWatchService : Service() {
 
     // ---- Watcher per akun ----
 
+    private fun hhmmss(ts: Long): String =
+        if (ts == 0L) "-" else java.text.SimpleDateFormat(
+            "HH:mm:ss", java.util.Locale.US).format(java.util.Date(ts))
+
+    /** Status satu akun, disimpan persisten biar sekali screenshot
+     *  Pengaturan ketahuan akun mana yang putus dan kenapa. */
+    private fun updateStatus(acc: Account, state: String,
+                             error: String = "", poll: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val prev = statusByAccount[acc.id] ?: ""
+        val pollTxt = if (poll) hhmmss(now) else
+            Regex("poll ([0-9:]+|-)").find(prev)?.groupValues?.get(1) ?: "-"
+        val line = "${acc.email} • $state • cek ${hhmmss(now)}" +
+            " • poll $pollTxt • uid ${MailNotif.lastUid(this, acc)}" +
+            if (error.isBlank()) "" else " • ${error.take(80)}"
+        statusByAccount[acc.id] = line
+        getSharedPreferences("emai_status", Context.MODE_PRIVATE)
+            .edit().putString(acc.id, line).apply()
+    }
+
     private fun markConnected(acc: Account, ok: Boolean) {
         synchronized(connectedIds) {
             if (ok) connectedIds.add(acc.id) else connectedIds.remove(acc.id)
@@ -506,6 +575,7 @@ class MailWatchService : Service() {
         if (ok) {
             lastError = ""
             lastCheck = System.currentTimeMillis()
+            updateStatus(acc, "tersambung")
         }
     }
 
@@ -524,11 +594,15 @@ class MailWatchService : Service() {
                 .apply { acquire(60_000) }
         }.getOrNull()
         try {
-            client.checkFreshInbox(
-                MailNotif.lastUid(this, acc),
-                onBaseline = { uid -> MailNotif.saveLastUid(this, acc, uid) },
-                onFresh = freshHandler(acc),
-            )
+            // Kunci per akun + lastUid dibaca di dalam kunci:
+            // polling independen tidak menotifikasi dobel.
+            synchronized(MailNotif.checkLock(acc)) {
+                client.checkFreshInbox(
+                    MailNotif.lastUid(this, acc),
+                    onBaseline = { uid -> MailNotif.saveLastUid(this, acc, uid) },
+                    onFresh = freshHandler(acc),
+                )
+            }
         } finally {
             runCatching { if (wl?.isHeld == true) wl.release() }
         }
@@ -557,11 +631,13 @@ class MailWatchService : Service() {
                     markConnected(acc, false)
                     lastError = "Login ditolak ${acc.email}: " +
                         (e.message?.take(100) ?: "login ulang")
+                    updateStatus(acc, "login ditolak", lastError)
                     notifyLoginAgain(acc)
                 } catch (e: Exception) {
                     if (!running || signature != sig) break
                     lastError = e.message?.take(140) ?: e.javaClass.simpleName
                     markConnected(acc, false)
+                    updateStatus(acc, "putus", lastError)
                     // Keepalive dihukum hanya bila jaringan sama
                     // dengan saat IDLE mulai (bukan Wi-Fi hilang).
                     if (st.idleSince > 0 && networkUp &&
@@ -576,6 +652,7 @@ class MailWatchService : Service() {
                     st.client?.close()
                     st.client = null
                     st.keepaliveDue = 0
+                    st.noopDue = 0
                     st.oauthDue = 0
                     scheduleCombinedAlarm()
                 }
@@ -633,6 +710,9 @@ class MailWatchService : Service() {
             client.startIdle()
             st.idleSince = SystemClock.elapsedRealtime()
             st.keepaliveDue = st.idleSince + intervalMin * 60_000L
+            // NOOP restart IDLE tiap 4 menit (angka FairEmail):
+            // IDLE tidak pernah diam lama sampai half-open tak ketahuan.
+            st.noopDue = st.idleSince + 4 * 60_000L
             scheduleCombinedAlarm()
 
             var doneLine: String? = null
@@ -665,6 +745,11 @@ class MailWatchService : Service() {
                     st.reason == null) {
                     st.reason = DoneReason.KEEPALIVE
                     runCatching { client.sendDone() }
+                } else if (now >= st.noopDue && st.noopDue > 0 &&
+                    st.reason == null) {
+                    st.reason = DoneReason.NOOP
+                    runCatching { client.sendDone() }
+                        .onFailure { throw it }
                 }
             }
             if (!running || signature != sig) return
@@ -673,6 +758,7 @@ class MailWatchService : Service() {
                 throw Exception(line.take(140))
             client.clearIdle()
             st.keepaliveDue = 0
+            st.noopDue = 0
             when (st.reason) {
                 DoneReason.OAUTH -> {
                     // Refresh token segar lalu reconnect; invalid_grant
@@ -689,6 +775,12 @@ class MailWatchService : Service() {
                 DoneReason.NETWORK -> return
                 DoneReason.KEEPALIVE -> {
                     KeepaliveStore.onSuccess(this, acc, st.netKey)
+                    checkFresh(acc, client)
+                    markConnected(acc, true)
+                }
+                DoneReason.NOOP -> {
+                    // Restart IDLE berkala; checkFresh mengirim NOOP
+                    // + cek email baru, lalu loop re-IDLE.
                     checkFresh(acc, client)
                     markConnected(acc, true)
                 }
@@ -738,13 +830,15 @@ class MailWatchService : Service() {
             var ok = false
             val client = ImapClient(acc)
             try {
-                client.pollInbox(
-                    MailNotif.lastUid(this, acc),
-                    onBaseline = { uid ->
-                        MailNotif.saveLastUid(this, acc, uid)
-                    },
-                    onFresh = freshHandler(acc),
-                )
+                synchronized(MailNotif.checkLock(acc)) {
+                    client.pollInbox(
+                        MailNotif.lastUid(this, acc),
+                        onBaseline = { uid ->
+                            MailNotif.saveLastUid(this, acc, uid)
+                        },
+                        onFresh = freshHandler(acc),
+                    )
+                }
                 ok = true
                 markConnected(acc, true)
                 st.failures = 0 // poll sukses = sehat
@@ -769,6 +863,61 @@ class MailWatchService : Service() {
         }
         st.retryDue = 0
         scheduleCombinedAlarm()
+    }
+
+    /**
+     * Polling independen selalu jalan selama realtime on: tiap
+     * 25 detik koneksi singkat cek fresh semua akun, apa pun
+     * keadaan IDLE. Menutup IDLE half-open/abort/EXISTS kelewat;
+     * IDLE sehat hanya mempercepat jadi hitungan detik. Alarm
+     * wakeup gabungan membangunkan CPU buat siklus berikutnya.
+     */
+    private fun pollLoop() {
+        // Beri IDLE kesempatan cek awal dulu.
+        var slept = 0
+        while (running && slept < 10_000) { Thread.sleep(1000); slept += 1000 }
+        while (running) {
+            if (networkUp) {
+                for (acc in accounts()) {
+                    if (!running) break
+                    if (synchronized(authStopped) { acc.id in authStopped })
+                        continue
+                    val client = ImapClient(acc)
+                    try {
+                        synchronized(MailNotif.checkLock(acc)) {
+                            client.pollInbox(
+                                MailNotif.lastUid(this, acc),
+                                onBaseline = { uid ->
+                                    MailNotif.saveLastUid(this, acc, uid)
+                                },
+                                onFresh = freshHandler(acc),
+                            )
+                        }
+                        markConnected(acc, true)
+                        updateStatus(acc, "tersambung", poll = true)
+                    } catch (e: AuthException) {
+                        synchronized(authStopped) { authStopped.add(acc.id) }
+                        markConnected(acc, false)
+                        lastError = "Login ditolak ${acc.email}: " +
+                            (e.message?.take(100) ?: "login ulang")
+                        updateStatus(acc, "login ditolak", lastError, poll = true)
+                        notifyLoginAgain(acc)
+                    } catch (e: Exception) {
+                        // Poll gagal tidak mematikan IDLE; catat saja.
+                        // lastError global hanya bila belum ada yang tersambung.
+                        val msg = e.message?.take(140) ?: e.javaClass.simpleName
+                        if (connectedAccounts == 0) lastError = msg
+                        updateStatus(acc, "poll gagal", msg, poll = true)
+                    } finally {
+                        client.close()
+                    }
+                }
+            }
+            nextPollDue = SystemClock.elapsedRealtime() + 25_000
+            scheduleCombinedAlarm()
+            var s = 0
+            while (running && s < 25_000) { Thread.sleep(1000); s += 1000 }
+        }
     }
 
     private fun sleepChunked(ms: Long, sig: String) {
@@ -827,31 +976,68 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
         var anyFail = false
         for (acc in Store.loadAccounts(ctx).filter { it.notif }) {
             try {
-                val msgs = ImapClient(acc).fetch("Inbox")
-                val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
-                val last = MailNotif.lastUid(ctx, acc)
-                if (last == 0L) {
-                    MailNotif.saveLastUid(ctx, acc, maxUid)
-                } else if (maxUid > last) {
-                    // Anti-banjir: lastUid basi (service lama mati) jangan
-                    // bikin email lama bunyi semua. Worker cuma notifikasi
-                    // email yang benar-benar baru-baru ini (30 menit).
-                    val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
-                    val fresh = msgs.filter {
-                        it.uid > last && (it.ts == 0L || it.ts >= cutoff ||
-                            extractOtp(it.subject) != null)
-                    }
-                    if (fresh.isNotEmpty()) {
-                        val bodies = fresh.take(5)
-                            .filter { extractOtp(it.subject) == null }
-                            .associate { m ->
-                                m.uid to runCatching {
+                synchronized(MailNotif.checkLock(acc)) {
+                    val msgs = ImapClient(acc).fetch("Inbox")
+                    val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
+                    val last = MailNotif.lastUid(ctx, acc)
+                    val now = System.currentTimeMillis()
+                    // Kandidat OTP berkode di body: subjek berkonteks
+                    // OTP tapi kodenya tidak di subjek -> cek body
+                    // sebelum lastUid maju, jangan ditelan.
+                    fun otpWithBodies(cands: List<Msg>):
+                            List<Pair<Msg, String>> =
+                        cands.take(5).map { m ->
+                            val body = if (extractOtp(m.subject) == null)
+                                runCatching {
                                     ImapClient(acc).fetchBody("Inbox", m.uid)
-                                }.getOrDefault("")
-                            }
-                        MailNotif.notifyNew(ctx, acc, fresh, bodies)
+                                }.getOrDefault("") else ""
+                            m to body
+                        }.filter {
+                            extractOtp(it.first.subject, it.second) != null
+                        }
+                    val otpCtx = Regex(
+                        "(?i)otp|verifikasi|verification|kode|code|pin|passcode")
+                    if (last == 0L) {
+                        val recent = msgs.filter {
+                            (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L) &&
+                                otpCtx.containsMatchIn(it.subject)
+                        }
+                        val found = otpWithBodies(recent)
+                        if (found.isNotEmpty())
+                            MailNotif.notifyNew(ctx, acc,
+                                found.map { it.first },
+                                found.associate { it.first.uid to it.second })
+                        MailNotif.saveLastUid(ctx, acc, maxUid)
+                    } else if (maxUid > last) {
+                        // Anti-banjir: email lama tidak bunyi semua,
+                        // kecuali OTP (termasuk berkode di body).
+                        val cutoff = now - 2 * 60 * 60 * 1000L
+                        val newer = msgs.filter { it.uid > last }
+                        val fresh = newer.filter {
+                            it.ts == 0L || it.ts >= cutoff ||
+                                extractOtp(it.subject) != null
+                        }
+                        val otpOnly = otpWithBodies(newer.filter {
+                            it !in fresh && otpCtx.containsMatchIn(it.subject)
+                        })
+                        val all = fresh + otpOnly.map { it.first }
+                        if (all.isNotEmpty()) {
+                            val bodies = (fresh.take(5)
+                                .filter { extractOtp(it.subject) == null }
+                                .associate { m ->
+                                    m.uid to runCatching {
+                                        ImapClient(acc)
+                                            .fetchBody("Inbox", m.uid)
+                                    }.getOrDefault("")
+                                }) + otpOnly.associate {
+                                    it.first.uid to it.second
+                                }
+                            MailNotif.notifyNew(ctx, acc, all, bodies)
+                        }
+                        // lastUid maju hanya sesudah cek body +
+                        // notifikasi di atas selesai.
+                        MailNotif.saveLastUid(ctx, acc, maxUid)
                     }
-                    MailNotif.saveLastUid(ctx, acc, maxUid)
                 }
             } catch (_: Exception) { anyFail = true }
         }

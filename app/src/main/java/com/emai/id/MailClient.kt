@@ -363,14 +363,24 @@ class ImapClient(private val acc: Account) {
             if (initialLastUid == 0L) {
                 // Baseline HANYA pertama kali ever (belum ada lastUid
                 // tersimpan): email lama tidak dibunyikan biar ngga
-                // banjir. Pengecualian: OTP <10 menit tetap bunyi.
+                // banjir. Pengecualian: OTP <10 menit tetap bunyi,
+                // termasuk yang kodenya cuma di body (subjek cuma
+                // berkonteks OTP, mis. "Kode OTP tes") — cek body
+                // dulu sebelum baseline menelan permanen.
+                val otpCtx = Regex(
+                    "(?i)otp|verifikasi|verification|kode|code|pin|passcode")
+                val candidates = msgs.filter {
+                    (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L) &&
+                        otpCtx.containsMatchIn(it.subject)
+                }.take(5)
+                val recentOtp = candidates.map { m ->
+                    m to if (extractOtp(m.subject) == null)
+                        runCatching { fetchBodyLocked(m.uid) }
+                            .getOrDefault("")
+                    else ""
+                }.filter { extractOtp(it.first.subject, it.second) != null }
+                if (recentOtp.isNotEmpty()) onFresh(recentOtp)
                 if (maxUid > 0) onBaseline(maxUid)
-                val recentOtp = msgs.filter {
-                    extractOtp(it.subject) != null &&
-                        (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L)
-                }
-                if (recentOtp.isNotEmpty())
-                    onFresh(recentOtp.map { it to "" })
                 return
             }
             // Baru = UID di atas lastUid, seen atau belum. Jangan

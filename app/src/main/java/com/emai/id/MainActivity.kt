@@ -1565,6 +1565,17 @@ fun SettingsScreen(
                     },
                     color = Muted, fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp))
+                // Status per akun (polling 25 dtk jalur utama andal,
+                // IDLE mempercepat): sekali screenshot ketahuan
+                // akun mana yang putus dan kenapa.
+                if (statusTick >= 0) {
+                    MailWatchService.statusByAccount.values.sorted()
+                        .forEach { line ->
+                            Text(line, color = Muted, fontSize = 11.sp,
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp))
+                        }
+                }
                 // Optimasi baterai aktif = alarm/keepalive bisa meleset
                 // dan TECNO bisa membunuh pemantau: prompt matikan,
                 // status terdegradasi ditampilkan jujur.
