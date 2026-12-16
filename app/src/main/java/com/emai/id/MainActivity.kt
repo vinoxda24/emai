@@ -166,7 +166,7 @@ fun EmAiApp(activity: MainActivity) {
             } finally { loading = false }
         }
     }
-    LaunchedEffect(active?.id, folder, locked) { if (!locked) refresh() }
+    LaunchedEffect(active?.id, folder) { refresh() }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
     LaunchedEffect(activity.oauthCode.value, activity.oauthError.value) {
         val code = activity.oauthCode.value
@@ -493,7 +493,7 @@ fun EmAiApp(activity: MainActivity) {
                                 Triple("Spam", Icons.Filled.Warning, null as String?),
                                 Triple("Sent", Icons.AutoMirrored.Filled.Send, null),
                                 Triple("Drafts", Icons.Filled.Description, null),
-                                Triple("Bin", Icons.Filled.Delete, null),
+                                Triple("All Mail", Icons.Filled.Email, null),
                                 Triple("Outbox", Icons.Filled.Upload, null),
                                 Triple("Inbox", Icons.Filled.Inbox,
                                     msgs.count { !it.seen }.takeIf { it > 0 }?.toString()),
@@ -503,13 +503,17 @@ fun EmAiApp(activity: MainActivity) {
                                     row.forEach { (label, icon, badge) ->
                                         val on = folder == label
                                         Box(
-                                            Modifier.weight(1f).clip(RoundedCornerShape(99.dp))
-                                                .background(if (on) accent else Color.Transparent)
-                                                .clickable {
+                                            Modifier.weight(1f).clickable {
                                                     folder = label; drawerOpen = false; selMode = false
-                                                }.padding(vertical = 16.dp),
+                                                }.padding(vertical = 8.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
+                                          Box(
+                                            Modifier.size(width = 64.dp, height = 44.dp)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(if (on) accent else Color.Transparent),
+                                            contentAlignment = Alignment.Center
+                                          ) {
                                             Icon(icon, label,
                                                 tint = if (on) Bg else Txt,
                                                 modifier = Modifier.size(30.dp))
@@ -521,6 +525,7 @@ fun EmAiApp(activity: MainActivity) {
                                                         .background(Bg)
                                                         .padding(horizontal = 6.dp, vertical = 1.dp))
                                             }
+                                          }
                                         }
                                     }
                                 }
