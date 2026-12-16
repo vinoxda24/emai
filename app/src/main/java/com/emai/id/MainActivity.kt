@@ -252,7 +252,63 @@ fun EmAiApp(activity: MainActivity) {
     }
     val notifPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx); PushWake.refreshToken(ctx) }
+    // Pertama buka app minta izin semua berurutan sekali:
+    // notifikasi -> overlay (bubble) -> baterai/latar.
+    // Langkah disimpan, lanjut tiap balik ke app (ON_RESUME),
+    // sesudah selesai tidak ditanya lagi.
+    val permPrefs = remember {
+        ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
+    }
+    var permBusyAt by remember { mutableStateOf(0L) }
+    fun advancePerm() {
+        val now = System.currentTimeMillis()
+        if (now - permBusyAt < 1500) return
+        var step = permPrefs.getInt("perm_step", 0)
+        while (step < 3) {
+            val missing = when (step) {
+                0 -> Build.VERSION.SDK_INT >= 33 &&
+                    ctx.checkSelfPermission(
+                        android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                1 -> !android.provider.Settings.canDrawOverlays(ctx)
+                else -> !(ctx.getSystemService(Context.POWER_SERVICE)
+                    as android.os.PowerManager)
+                    .isIgnoringBatteryOptimizations(ctx.packageName)
+            }
+            step++
+            permPrefs.edit().putInt("perm_step", step).apply()
+            if (!missing) continue
+            permBusyAt = now
+            when (step - 1) {
+                0 -> notifPerm.launch(
+                    android.Manifest.permission.POST_NOTIFICATIONS)
+                1 -> runCatching {
+                    ctx.startActivity(Intent(
+                        android.provider.Settings
+                            .ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                }
+                else -> runCatching {
+                    ctx.startActivity(Intent(
+                        android.provider.Settings
+                            .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                }.onFailure {
+                    runCatching {
+                        ctx.startActivity(Intent(
+                            android.provider.Settings
+                                .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                }
+            }
+            return
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (notif) MailNotif.schedule(ctx); AutoBackup.schedule(ctx)
+        PushWake.refreshToken(ctx)
+        delay(600); advancePerm()
+    }
 
     var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
     var activeId by remember { mutableStateOf(Store.activeId(ctx)) }
@@ -331,7 +387,7 @@ fun EmAiApp(activity: MainActivity) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, active?.id, folder) {
         val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refresh()
+            if (event == Lifecycle.Event.ON_RESUME) { refresh(); advancePerm() }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
@@ -602,7 +658,6 @@ fun EmAiApp(activity: MainActivity) {
                         }
                         if (!it) OtpBubble.hide(ctx)
                     },
-                    rtState = rtState,
                     onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                     backupStatus = backupStatus,
@@ -1444,7 +1499,6 @@ fun SettingsScreen(
     bubble: Boolean = false,
     onBack: () -> Unit, onDynamic: (Boolean) -> Unit, onNotif: (Boolean) -> Unit,
     onRealtime: (Boolean) -> Unit = {}, onBubble: (Boolean) -> Unit = {},
-    rtState: Int = 0,
     onBackup: () -> Unit, onRestore: () -> Unit,
     backupStatus: String = "",
     onBackupNow: () -> Unit = {}, onRestoreLocal: () -> Unit = {},
@@ -1525,40 +1579,11 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
-                // Status realtime satu baris.
-                // Tick 1 detik: jam cek terakhir harus kelihatan bergerak,
-                // rtState yang tetap 2 tidak memicu recompose sendiri.
-                var statusTick by remember { mutableStateOf(0L) }
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        statusTick = MailWatchService.lastCheck
-                        delay(1000)
-                    }
-                }
-                Text(
-                    when (rtState) {
-                        2 -> "Realtime tersambung" +
-                            statusTick.let {
-                                if (it == 0L) "" else " • cek terakhir " +
-                                    java.text.SimpleDateFormat("HH:mm:ss",
-                                        java.util.Locale.US)
-                                        .format(java.util.Date(it)) }
-                        1 -> "Realtime belum tersambung" +
-                            MailWatchService.lastError.let {
-                                if (it.isBlank()) "" else ": $it" }
-                        else -> "Realtime mati"
-                    },
-                    color = Muted, fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp))
-                // Status per akun disembunyikan (Bos: cukup indikator
-                // lampu titik hijau dekat pencarian + satu baris
-                // realtime di atas). Data statusByAccount tetap
-                // dicatat service buat diagnosis internal.
                 // Optimasi baterai aktif = alarm/keepalive bisa meleset
                 // dan TECNO bisa membunuh pemantau: prompt matikan,
                 // status terdegradasi ditampilkan jujur.
                 val settingsCtx = androidx.compose.ui.platform.LocalContext.current
-                val batteryOk = remember(statusTick) {
+                val batteryOk = remember(Unit) {
                     (settingsCtx.getSystemService(Context.POWER_SERVICE)
                         as android.os.PowerManager)
                         .isIgnoringBatteryOptimizations(settingsCtx.packageName)
@@ -1588,113 +1613,8 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold)
                     }
                 }
-                // TECNO/Transsion membunuh service latar walau baterai
-                // latar sudah diizinkan: autostart Phone Master +
-                // kunci di recent yang menentukan. Dua tombol ini
-                // membuka tempatnya langsung.
-                // Status push FCM jujur: belum aktif sampai Firebase
-                // Bos dipasang (google-services.json).
-                Text(PushWake.statusText(settingsCtx),
-                    color = Muted, fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp))
-                Text("TECNO: nyalakan EmAil di Auto-start, lalu kunci " +
-                    "EmAil di recent (gembok) biar OTP muncul tanpa " +
-                    "buka app.",
-                    color = Muted, fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp))
-                Row(Modifier.padding(horizontal = 12.dp)
-                    .padding(bottom = 10.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f).heightIn(min = 44.dp)
-                        .clip(FieldShape).background(accent).clickable {
-                            openAutostart(settingsCtx)
-                        }.padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center) {
-                        Text("Izinkan autostart", color = Bg,
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Box(Modifier.weight(1f).heightIn(min = 44.dp)
-                        .clip(FieldShape).background(Cell).clickable {
-                            openRecents(settingsCtx)
-                        }.padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center) {
-                        Text("Kunci di recent", color = Txt,
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
             }
         }
-    }
-}
-
-/** Deep-link autostart Phone Master (Transsion/TECNO/Infinix/itel).
- *  Komponen klasik com.cyin.himgr.autostart.AutoStartActivity di
- *  HiOS baru sering tidak exported / paketnya berganti
- *  (phonemaster -> phonemanager / safe), jadi coba semua kandidat
- *  komponen, lalu buka app Phone Master-nya langsung (bukan info
- *  app), terakhir fallback detail app. */
-fun openAutostart(ctx: Context) {
-    val pkgs = listOf(
-        "com.transsion.phonemaster",
-        "com.transsion.phonemanager",
-        "com.transsion.safe",
-    )
-    val classes = listOf(
-        "com.cyin.himgr.autostart.AutoStartActivity",
-        "com.transsion.phonemaster.autostart.AutoStartActivity",
-        "com.transsion.phonemanager.autostart.AutoStartActivity",
-        "com.transsion.safe.autostart.AutoStartActivity",
-    )
-    for (pkg in pkgs) for (cls in classes) {
-        val intent = Intent().setComponent(
-            android.content.ComponentName(pkg, cls))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        // Hanya start yang benar-benar resolve, biar tidak nyasar.
-        if (ctx.packageManager.resolveActivity(intent, 0) == null)
-            continue
-        if (runCatching { ctx.startActivity(intent) }.isSuccess)
-            return
-    }
-    // Fallback: buka Phone Master apa pun nama paketnya di HP ini.
-    for (pkg in pkgs) {
-        val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
-            ?: continue
-        if (runCatching {
-                ctx.startActivity(launch.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.isSuccess) {
-            android.widget.Toast.makeText(ctx,
-                "Toolbox/Accelerate > Auto-start management > " +
-                    "nyalakan EmAil",
-                android.widget.Toast.LENGTH_LONG).show()
-            return
-        }
-    }
-    android.widget.Toast.makeText(ctx,
-        "Phone Master tidak ketemu: Pengaturan > Manajemen " +
-            "aplikasi > Auto-start > nyalakan EmAil",
-        android.widget.Toast.LENGTH_LONG).show()
-    runCatching {
-        ctx.startActivity(Intent(
-            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            android.net.Uri.parse("package:${ctx.packageName}"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-}
-
-/** Kunci di recent tidak bisa dilakukan dari dalam app (keputusan
- *  sistem): buka layar recent + kasih tahu caranya. */
-fun openRecents(ctx: Context) {
-    android.widget.Toast.makeText(ctx,
-        "Tekan lama kartu EmAil > Kunci (gembok)",
-        android.widget.Toast.LENGTH_LONG).show()
-    runCatching {
-        ctx.startActivity(Intent(
-            "com.android.systemui.recent.action.TOGGLE_RECENTS")
-            .setComponent(android.content.ComponentName(
-                "com.android.systemui",
-                "com.android.systemui.recents.RecentsActivity"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 

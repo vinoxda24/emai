@@ -82,12 +82,6 @@ object PushWake {
         }
     }
 
-    fun statusText(ctx: Context): String = when {
-        !firebaseReady(ctx) ->
-            "Push FCM: belum aktif (butuh Firebase Bos)"
-        token(ctx).isBlank() -> "Push FCM: menyiapkan token…"
-        else -> "Push FCM: aktif, wake tiap menit"
-    }
 
     /** Bangunkan pemantau + poll sekarang. Dipakai FCM data
      *  message; juga aman buat pemicu bangun lain. */
