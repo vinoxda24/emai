@@ -94,11 +94,23 @@ class ImapClient(private val acc: Account) {
     }
 
     private fun connect() {
+        try {
+            connectOnce()
+        } catch (e: Exception) {
+            // Access token cache bisa basi/dicabut: buang cache, refresh,
+            // sambung ulang sekali. Tanpa ini watcher abort berulang
+            // dengan token mati padahal refresh token masih hidup.
+            if (acc.refreshToken.isBlank()) throw e
+            close()
+            GoogleOAuth.invalidate(acc)
+            connectOnce()
+        }
+    }
+
+    private fun connectOnce() {
         val sk = SSLSocketFactory.getDefault().createSocket()
         sock = sk
         sk.connect(java.net.InetSocketAddress(acc.imapHost, 993), 15000)
-        // Keepalive TCP + noDelay: socket IDLE diam lama di TECNO/NAT
-        // gampang dianggap mati -> "Software caused connection abort".
         runCatching { sk.keepAlive = true }
         runCatching { sk.tcpNoDelay = true }
         sk.soTimeout = 30000
@@ -181,7 +193,7 @@ class ImapClient(private val acc: Account) {
         try {
             val (_, exists) = selectFirst(label)
             return fetchLatest(exists, limit)
-        } finally { runCatching { cmd("LOGOUT") } }
+        } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
     /** Header email terbaru; koneksi harus sudah SELECT folder. */
@@ -196,118 +208,62 @@ class ImapClient(private val acc: Account) {
     }
 
     /**
-     * Pantau INBOX via IMAP IDLE: server mendorong "* n EXISTS" begitu
-     * email masuk, jadi notifikasi keluar dalam hitungan detik tanpa
-     * polling. Tiap 8 menit IDLE diulang (NOOP) biar koneksi/NAT ngga
-     * dianggap mati. onFresh dipanggil dengan email baru + isi (buat OTP
-     * yang kodenya cuma di body). Blokir sampai shouldRun() false / error.
+     * Cek INBOX sekali jalan (koneksi singkat): connect, SELECT,
+     * ambil 20 header terbaru, laporkan yang UID-nya di atas
+     * initialLastUid, tutup. Dipanggil berkala (20 detik) oleh
+     * foreground service.
+     *
+     * Kenapa bukan IDLE: di HP Bos (TECNO) socket IDLE yang diam
+     * di-abort sistem/NAT ("Software caused connection abort")
+     * berulang-ulang, watcher tidak pernah tersambung, OTP tidak
+     * kedeteksi sama sekali (v0.1.24-v0.1.27). Koneksi singkat
+     * adalah jalur yang sama dengan sinkron inbox UI yang terbukti
+     * jalan di HP Bos. Delay OTP maks ~20 detik + waktu fetch.
      */
-    fun watchInbox(
+    fun pollInbox(
         initialLastUid: Long,
-        shouldRun: () -> Boolean,
-        onState: (Boolean) -> Unit = {},
         onBaseline: (Long) -> Unit = {},
         onFresh: (List<Pair<Msg, String>>) -> Unit,
     ) {
         connect()
         try {
-            var (_, exists) = selectFirst("Inbox")
-            var lastUid = initialLastUid
-            var baselined = false
-            fun checkFresh() {
-                val msgs = fetchLatest(exists, 20)
-                val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
-                val now = System.currentTimeMillis()
-                if (!baselined && initialLastUid == 0L) {
-                    // Baseline HANYA pertama kali ever (belum ada lastUid
-                    // tersimpan): email lama tidak dibunyikan biar ngga
-                    // banjir. Dulu baseline diulang tiap watcher restart,
-                    // jadi email OTP yang datang sebelum baseline selesai
-                    // (instal/update app, toggle realtime, reconnect)
-                    // ditelan diam-diam, notifikasi+bubble ngga muncul.
-                    // Pengecualian: OTP yang baru masuk <10 menit tetap
-                    // dibunyikan, biar tes OTP habis instal tetap keluar.
-                    baselined = true
-                    if (maxUid > lastUid) lastUid = maxUid
-                    onBaseline(lastUid)
-                    val recentOtp = msgs.filter {
-                        extractOtp(it.subject) != null &&
-                            (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L)
-                    }
-                    if (recentOtp.isNotEmpty())
-                        onFresh(recentOtp.map { it to "" })
-                    return
+            val (_, exists) = selectFirst("Inbox")
+            val msgs = fetchLatest(exists, 20)
+            val maxUid = msgs.maxOfOrNull { it.uid } ?: 0L
+            val now = System.currentTimeMillis()
+            if (initialLastUid == 0L) {
+                // Baseline HANYA pertama kali ever (belum ada lastUid
+                // tersimpan): email lama tidak dibunyikan biar ngga
+                // banjir. Pengecualian: OTP <10 menit tetap bunyi.
+                if (maxUid > 0) onBaseline(maxUid)
+                val recentOtp = msgs.filter {
+                    extractOtp(it.subject) != null &&
+                        (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L)
                 }
-                baselined = true
-                // Baru = UID di atas lastUid tersimpan, seen atau belum
-                // (OTP yang sudah kebuka di Gmail tetap harus bubble).
-                // JANGAN saring pakai ts: kode OTP sering cuma di body
-                // (subjek tanpa kode) dan ts header bisa meleset, email
-                // OTP ikut kebuang diam-diam. Anti-banjir cukup cap 10
-                // di bawah, OTP selalu paling depan.
-                val fresh = msgs.filter { it.uid > lastUid }
-                if (fresh.isNotEmpty()) {
-                    // OTP prioritas: urut OTP-di-subjek dulu, terbaru dulu,
-                    // ambil 10, fetch body, lalu OTP (subjek/body) paling
-                    // depan biar ngga ketimbun email biasa.
-                    val picked = fresh.sortedWith(
-                        compareByDescending<Msg> { extractOtp(it.subject) != null }
-                            .thenByDescending { it.uid }).take(10)
-                    val withBodies = picked.map { m ->
-                        m to if (extractOtp(m.subject) == null)
-                            runCatching { fetchBodyLocked(m.uid) }.getOrDefault("")
-                        else ""
-                    }.sortedWith(
-                        compareByDescending<Pair<Msg, String>> {
-                            extractOtp(it.first.subject, it.second) != null
-                        }.thenByDescending { it.first.uid })
-                    onFresh(withBodies)
-                }
-                // lastUid maju hanya sesudah onFresh sukses, biar email
-                // yang gagal dinotifikasi dicoba lagi, bukan ditelan.
-                if (maxUid > lastUid) lastUid = maxUid
+                if (recentOtp.isNotEmpty())
+                    onFresh(recentOtp.map { it to "" })
+                return
             }
-            onState(true) // IDLE tersambung: indikator hijau
-            checkFresh() // baseline UID, tanpa notifikasi email lama
-            while (shouldRun()) {
-                val t = "A${++tag}"
-                writer!!.write("$t IDLE\r\n"); writer!!.flush()
-                sock?.soTimeout = 45 * 1000
-                var changed = false
-                var idleEnded = false
-                try {
-                    while (shouldRun()) {
-                        val line = readLine()
-                        when {
-                            line.startsWith("+") -> Unit // "+ idling"
-                            line.startsWith("* BYE", true) ->
-                                throw Exception(line.removePrefix("* ").take(160))
-                            line.contains(" EXISTS") || line.contains(" RECENT") -> {
-                                changed = true; break
-                            }
-                            line.startsWith("$t ") -> { idleEnded = true; break }
-                        }
-                    }
-                } catch (_: java.net.SocketTimeoutException) {
-                    // keepalive: akhiri IDLE, NOOP, IDLE lagi
-                }
-                sock?.soTimeout = 30000
-                if (!idleEnded) {
-                    writer!!.write("DONE\r\n"); writer!!.flush()
-                    while (true) {
-                        val line = readLine()
-                        if (line.contains(" EXISTS")) changed = true
-                        if (line.startsWith("$t ")) break
-                    }
-                }
-                if (!shouldRun()) break
-                // Selalu cek tiap siklus IDLE (EXISTS = instan, timeout
-                // 45 detik = fallback polling). Dulu cuma cek kalau ada
-                // EXISTS: EXISTS kelewat/socket setengah mati di TECNO
-                // bikin email baru ngga pernah kedeteksi.
-                exists = selectFirst("Inbox").second
-                checkFresh()
+            // Baru = UID di atas lastUid, seen atau belum. Jangan
+            // saring pakai ts: kode OTP sering cuma di body.
+            val fresh = msgs.filter { it.uid > initialLastUid }
+            if (fresh.isNotEmpty()) {
+                val picked = fresh.sortedWith(
+                    compareByDescending<Msg> { extractOtp(it.subject) != null }
+                        .thenByDescending { it.uid }).take(10)
+                val withBodies = picked.map { m ->
+                    m to if (extractOtp(m.subject) == null)
+                        runCatching { fetchBodyLocked(m.uid) }.getOrDefault("")
+                    else ""
+                }.sortedWith(
+                    compareByDescending<Pair<Msg, String>> {
+                        extractOtp(it.first.subject, it.second) != null
+                    }.thenByDescending { it.first.uid })
+                onFresh(withBodies)
             }
+            // lastUid maju hanya sesudah onFresh sukses (di pemanggil
+            // via onBaseline di bawah ini sesudah onFresh kembali).
+            if (maxUid > initialLastUid) onBaseline(maxUid)
         } finally { close() }
     }
 
@@ -360,7 +316,7 @@ class ImapClient(private val acc: Account) {
                     cmd("EXPUNGE")
                 }
             }
-        } finally { runCatching { cmd("LOGOUT") } }
+        } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
     /** Cari ke server IMAP (pengirim/subjek/isi), bukan cuma cache lokal. */
@@ -381,7 +337,7 @@ class ImapClient(private val acc: Account) {
             )
             return fl.filter { it.contains(" FETCH ") }
                 .mapNotNull { parseMsg(it) }.newestFirst()
-        } finally { runCatching { cmd("LOGOUT") } }
+        } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
     /** Lampiran email: ambil raw MIME lalu parse bagian filename. */
@@ -418,7 +374,7 @@ class ImapClient(private val acc: Account) {
                 idx = m.range.last + 1
             }
             return out.distinctBy { it.name + it.bytes.size }
-        } finally { runCatching { cmd("LOGOUT") } }
+        } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
     fun fetchBody(label: String, uid: Long): String {
@@ -426,7 +382,7 @@ class ImapClient(private val acc: Account) {
         try {
             selectFirst(label)
             return fetchBodyLocked(uid)
-        } finally { runCatching { cmd("LOGOUT") } }
+        } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
     /** Isi email; koneksi harus sudah SELECT folder. */

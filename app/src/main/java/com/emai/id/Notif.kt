@@ -24,10 +24,9 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
 /**
- * Notifikasi email masuk real-time: foreground service memegang koneksi
- * IMAP IDLE per akun (semua akun yang notifikasinya hidup), server
- * mendorong email baru dalam hitungan detik. Jauh lebih hemat baterai
- * daripada polling 1 menit (tiap polling = TLS + login ulang per akun).
+ * Notifikasi email masuk: foreground service polling IMAP 20 detik
+ * per akun (semua akun yang notifikasinya hidup), koneksi singkat
+ * tiap siklus. IDLE ditinggalkan: socket diam di-abort TECNO/NAT.
  * WorkManager 15 menit tetap jalan sebagai cadangan bila service dimatikan
  * sistem/TECNO battery saver.
  * Kode OTP langsung tampil di judul notifikasi + tombol Salin kode.
@@ -166,10 +165,10 @@ object MailNotif {
 }
 
 /**
- * Foreground service pemantau IMAP IDLE semua akun. Supervisor mengecek
- * daftar akun tiap menit: akun ditambah/dihapus/notifikasi per akun
- * diubah -> watcher dibangun ulang tanpa perlu restart app.
- * Koneksi putus -> sambung lagi sesudah 20 detik.
+ * Foreground service pemantau email semua akun (polling 20 detik).
+ * Supervisor mengecek daftar akun tiap 15 detik: akun
+ * ditambah/dihapus/notifikasi per akun diubah -> watcher dibangun
+ * ulang tanpa perlu restart app.
  */
 class MailWatchService : Service() {
     companion object {
@@ -236,49 +235,46 @@ class MailWatchService : Service() {
 
     private fun startWatcher(acc: Account, sig: String) {
         val t = Thread {
+            // Polling IMAP 20 detik koneksi singkat, BUKAN IDLE:
+            // socket IDLE diam di-abort TECNO/NAT berulang
+            // ("Software caused connection abort" v0.1.24-v0.1.27),
+            // OTP ngga pernah kedeteksi. Koneksi singkat = jalur
+            // sinkron inbox UI yang terbukti jalan di HP Bos.
             while (running && signature == sig) {
                 val client = ImapClient(acc)
                 synchronized(clients) { clients.add(client) }
+                var ok = false
                 try {
-                    client.watchInbox(
+                    client.pollInbox(
                         MailNotif.lastUid(this, acc),
-                        shouldRun = { running && signature == sig },
-                        onState = { up ->
-                        synchronized(connectedIds) {
-                            if (up) { connectedIds.add(acc.id); lastError = "" }
-                            else connectedIds.remove(acc.id)
-                            connectedAccounts = connectedIds.size
-                        }
-                        lastCheck = System.currentTimeMillis()
-                    }, onBaseline = { uid ->
-                        // Simpan baseline biar worker cadangan juga ngga
-                        // menganggap email lama sebagai baru.
-                        MailNotif.saveLastUid(this, acc, uid)
-                    }) { fresh ->
+                        onBaseline = { uid ->
+                            MailNotif.saveLastUid(this, acc, uid)
+                        }) { fresh ->
                         MailNotif.notifyNew(this, acc,
                             fresh.map { it.first },
                             fresh.associate { it.first.uid to it.second })
-                        fresh.maxOfOrNull { it.first.uid }?.let {
-                            MailNotif.saveLastUid(this, acc, it) }
                     }
+                    ok = true
+                    synchronized(connectedIds) {
+                        connectedIds.add(acc.id)
+                        connectedAccounts = connectedIds.size
+                    }
+                    lastError = ""
+                    lastCheck = System.currentTimeMillis()
                 } catch (e: Exception) {
-                    // jaringan/server/token putus: catat buat Pengaturan,
-                    // tunggu lalu sambung lagi (jangan gagal senyap)
                     lastError = e.message?.take(140) ?: e.javaClass.simpleName
-                } finally {
                     synchronized(connectedIds) {
                         connectedIds.remove(acc.id)
                         connectedAccounts = connectedIds.size
                     }
+                } finally {
                     synchronized(clients) { clients.remove(client) }
                     client.close()
                 }
-                // Reconnect agresif 3 detik (dulu 20): abort socket di
-                // TECNO sering, jeda lama bikin status "belum tersambung"
-                // dan OTP telat kedeteksi. Cek awal tiap reconnect juga
-                // menangkap email yang masuk pas koneksi putus.
+                // Sukses: cek lagi 20 detik. Gagal: coba lagi 5 detik.
                 var slept = 0
-                while (running && signature == sig && slept < 3_000) {
+                val wait = if (ok) 20_000 else 5_000
+                while (running && signature == sig && slept < wait) {
                     Thread.sleep(500); slept += 500
                 }
             }

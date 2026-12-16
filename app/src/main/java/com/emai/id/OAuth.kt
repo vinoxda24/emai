@@ -133,6 +133,9 @@ object GoogleOAuth {
         return token
     }
 
+    @Synchronized
+    fun invalidate(acc: Account) { cache.remove(acc.id) }
+
     fun xoauth2(acc: Account): String {
         val raw = "user=${acc.email}\u0001auth=Bearer ${accessToken(acc)}\u0001\u0001"
         return Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)

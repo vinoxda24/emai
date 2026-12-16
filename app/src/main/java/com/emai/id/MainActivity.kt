@@ -1540,11 +1540,20 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
-                // Status realtime + tombol tes bubble buat buktiin overlay jalan
+                // Status realtime + tombol tes bubble buat buktiin overlay jalan.
+                // Tick 1 detik: jam cek terakhir harus kelihatan bergerak,
+                // rtState yang tetap 2 tidak memicu recompose sendiri.
+                var statusTick by remember { mutableStateOf(0L) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        statusTick = MailWatchService.lastCheck
+                        delay(1000)
+                    }
+                }
                 Text(
                     when (rtState) {
                         2 -> "Realtime tersambung" +
-                            MailWatchService.lastCheck.let {
+                            statusTick.let {
                                 if (it == 0L) "" else " • cek terakhir " +
                                     java.text.SimpleDateFormat("HH:mm:ss",
                                         java.util.Locale.US)
