@@ -1592,8 +1592,8 @@ fun SettingsScreen(
                 // latar sudah diizinkan: autostart Phone Master +
                 // kunci di recent yang menentukan. Dua tombol ini
                 // membuka tempatnya langsung.
-                Text("TECNO: nyalakan EmAi di Auto-start, lalu kunci " +
-                    "EmAi di recent (gembok) biar OTP muncul tanpa " +
+                Text("TECNO: nyalakan EmAil di Auto-start, lalu kunci " +
+                    "EmAil di recent (gembok) biar OTP muncul tanpa " +
                     "buka app.",
                     color = Muted, fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 12.dp))
@@ -1623,35 +1623,52 @@ fun SettingsScreen(
 }
 
 /** Deep-link autostart Phone Master (Transsion/TECNO/Infinix/itel).
- *  Komponennya tidak resmi dan bisa berubah antar versi HiOS:
- *  coba beberapa kandidat, lalu buka Phone Master, terakhir
- *  fallback detail app. */
+ *  Komponen klasik com.cyin.himgr.autostart.AutoStartActivity di
+ *  HiOS baru sering tidak exported / paketnya berganti
+ *  (phonemaster -> phonemanager / safe), jadi coba semua kandidat
+ *  komponen, lalu buka app Phone Master-nya langsung (bukan info
+ *  app), terakhir fallback detail app. */
 fun openAutostart(ctx: Context) {
-    val candidates = listOf(
-        "com.transsion.phonemaster" to
-            "com.cyin.himgr.autostart.AutoStartActivity",
-        "com.transsion.phonemanager" to
-            "com.cyin.himgr.autostart.AutoStartActivity",
+    val pkgs = listOf(
+        "com.transsion.phonemaster",
+        "com.transsion.phonemanager",
+        "com.transsion.safe",
     )
-    for ((pkg, cls) in candidates) {
-        val ok = runCatching {
-            ctx.startActivity(Intent().setComponent(
-                android.content.ComponentName(pkg, cls))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess
-        if (ok) return
+    val classes = listOf(
+        "com.cyin.himgr.autostart.AutoStartActivity",
+        "com.transsion.phonemaster.autostart.AutoStartActivity",
+        "com.transsion.phonemanager.autostart.AutoStartActivity",
+        "com.transsion.safe.autostart.AutoStartActivity",
+    )
+    for (pkg in pkgs) for (cls in classes) {
+        val intent = Intent().setComponent(
+            android.content.ComponentName(pkg, cls))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Hanya start yang benar-benar resolve, biar tidak nyasar.
+        if (ctx.packageManager.resolveActivity(intent, 0) == null)
+            continue
+        if (runCatching { ctx.startActivity(intent) }.isSuccess)
+            return
     }
-    val launch = ctx.packageManager
-        .getLaunchIntentForPackage("com.transsion.phonemaster")
-    if (launch != null && runCatching {
-            ctx.startActivity(launch.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess) {
-        android.widget.Toast.makeText(ctx,
-            "Phone Master > Auto-start management > nyalakan EmAi",
-            android.widget.Toast.LENGTH_LONG).show()
-        return
+    // Fallback: buka Phone Master apa pun nama paketnya di HP ini.
+    for (pkg in pkgs) {
+        val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            ?: continue
+        if (runCatching {
+                ctx.startActivity(launch.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.isSuccess) {
+            android.widget.Toast.makeText(ctx,
+                "Toolbox/Accelerate > Auto-start management > " +
+                    "nyalakan EmAil",
+                android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
     }
+    android.widget.Toast.makeText(ctx,
+        "Phone Master tidak ketemu: Pengaturan > Manajemen " +
+            "aplikasi > Auto-start > nyalakan EmAil",
+        android.widget.Toast.LENGTH_LONG).show()
     runCatching {
         ctx.startActivity(Intent(
             android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -1664,7 +1681,7 @@ fun openAutostart(ctx: Context) {
  *  sistem): buka layar recent + kasih tahu caranya. */
 fun openRecents(ctx: Context) {
     android.widget.Toast.makeText(ctx,
-        "Tekan lama kartu EmAi > Kunci (gembok)",
+        "Tekan lama kartu EmAil > Kunci (gembok)",
         android.widget.Toast.LENGTH_LONG).show()
     runCatching {
         ctx.startActivity(Intent(

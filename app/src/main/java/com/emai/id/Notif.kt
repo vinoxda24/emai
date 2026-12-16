@@ -96,7 +96,7 @@ object MailNotif {
         return NotificationCompat.Builder(ctx, CHANNEL_WATCH)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setLargeIcon(largeIcon(ctx))
-            .setContentTitle("EmAi memantau email")
+            .setContentTitle("EmAil memantau email")
             .setContentText("Kode OTP langsung muncul di sini")
             .setContentIntent(open)
             .setOngoing(true)
@@ -187,7 +187,7 @@ object MailNotif {
         if (msgs.size > 5) {
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
-                .setContentTitle("EmAi")
+                .setContentTitle("EmAil")
                 .setContentText("${msgs.size} email baru di ${acc.email}")
                 .setContentIntent(open).setAutoCancel(true).build()
             try { nm.notify(acc.id.hashCode(), n) } catch (_: SecurityException) { }
@@ -818,7 +818,7 @@ class MailWatchService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(this, "emai_mail")
             .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle("EmAi: login ulang ${acc.email}")
+            .setContentTitle("EmAil: login ulang ${acc.email}")
             .setContentText("Sesi ditolak server, realtime berhenti")
             .setContentIntent(open).setAutoCancel(true).build()
         try { nm.notify(acc.id.hashCode() + 77, n) }
