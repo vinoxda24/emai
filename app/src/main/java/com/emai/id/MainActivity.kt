@@ -1046,13 +1046,13 @@ fun EmAiApp(activity: MainActivity) {
                 ) {
                     Box(
                         // Lebar panel presisi per kolom, nama ngga kepotong:
-                        // 3=264, 4=288, 5=337, 6=402dp. Badge sudah pindah
-                        // panel bawah, teks nama list akun lebih besar 10.5sp,
+                        // 3=264, 4=288, 5=352, 6=384dp. Badge sudah pindah
+                        // panel bawah, teks nama besar 11sp, kolom 6 mengecil 9.5sp,
                         // panel dilebarin biar nama ngga kepotong. Kolom 5
                         // panel ikut mengecil dari 6, baris berkurang.
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
                             .width(when (accCols) {
-                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 337; else -> 402
+                                2 -> 240; 3 -> 264; 4 -> 288; 5 -> 352; else -> 384
                             }.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
@@ -1086,7 +1086,9 @@ fun EmAiApp(activity: MainActivity) {
                                             // List akun nama doang bersih, tanpa badge.
                                             // Badge cuma di panel akun bawah akun aktif.
                                             Text(acc.name,
-                                                fontSize = 10.5.sp, lineHeight = 12.sp,
+                                                // Teks nama besar, kolom 6 baru mengecil
+                                                fontSize = if (accCols >= 6) 9.5.sp else 11.sp,
+                                                lineHeight = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (on) Bg else Txt,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
