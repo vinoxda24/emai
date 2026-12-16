@@ -29,6 +29,7 @@
                 <data android:scheme="com.emai.id" android:path="/oauth2redirect" />
             </intent-filter>
         </activity>
+        <receiver android:name=".CopyOtpReceiver" android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.emai.id.fileprovider"

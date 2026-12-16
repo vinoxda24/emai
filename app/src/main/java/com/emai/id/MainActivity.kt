@@ -52,7 +52,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -166,6 +168,10 @@ fun EmAiApp(activity: MainActivity) {
     var unreadMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
     var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
+    var pickBackupMode by remember { mutableStateOf<String?>(null) }
+    var pickRestoreText by remember { mutableStateOf<String?>(null) }
+    var pendingExportIds by remember { mutableStateOf<Set<String>?>(null) }
+    val clipboard = LocalClipboardManager.current
 
     fun refresh() {
         val acc = active ?: run { msgs = emptyList(); return }
@@ -256,17 +262,19 @@ fun EmAiApp(activity: MainActivity) {
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) toast = if (Backup.exportTo(ctx, uri)) "Backup tersimpan" else "Backup gagal"
+        if (uri != null) toast = if (Backup.exportTo(ctx, uri, pendingExportIds)) "Backup tersimpan" else "Backup gagal"
     }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            if (Backup.importFrom(ctx, uri)) {
-                accounts = Store.loadAccounts(ctx); activeId = Store.activeId(ctx)
-                dynamic = Store.setting(ctx, "dynamic", true)
-                notif = Store.setting(ctx, "notif", true)
-                toast = "Restore berhasil, langsung masuk"; refresh()
-            } else toast = "Restore gagal"
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                }
+            }.getOrNull()
+            if (text != null && Backup.accountsIn(text).isNotEmpty())
+                pickRestoreText = text
+            else toast = "Restore gagal: file tidak dikenal"
         }
     }
 
@@ -292,6 +300,16 @@ fun EmAiApp(activity: MainActivity) {
                         if (readingBody == null) {
                             CircularProgressIndicator(color = accent)
                         } else {
+                            extractOtp(m.subject, readingBody!!)?.let { code ->
+                                Button(onClick = {
+                                    clipboard.setText(AnnotatedString(code))
+                                    toast = "Kode $code tersalin"
+                                }, colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent, contentColor = Bg),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text("Salin kode $code", fontWeight = FontWeight.Bold)
+                                }
+                            }
                             Text(readingBody!!, color = Txt, fontSize = 14.sp)
                         }
                         readingAtt.forEach { a ->
@@ -356,41 +374,23 @@ fun EmAiApp(activity: MainActivity) {
                             MailNotif.schedule(ctx)
                         } else MailNotif.cancel(ctx)
                     },
-                    onBackup = { exportLauncher.launch("emai-backup.json") },
+                    onBackup = { pickBackupMode = "file" },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                     backupStatus = backupStatus,
-                    onBackupNow = {
-                        scope.launch {
-                            backupStatus = "Backup jalan…"
-                            backupStatus = withContext(Dispatchers.IO) {
-                                runCatching { AutoBackup.runNow(ctx) }
-                                    .getOrElse { "Backup gagal: ${it.message}" }
-                            }
-                            toast = backupStatus
-                        }
-                    },
+                    onBackupNow = { pickBackupMode = "now" },
                     onRestoreLocal = {
-                        if (AutoBackup.restoreLocal(ctx)) {
-                            accounts = Store.loadAccounts(ctx)
-                            activeId = Store.activeId(ctx)
-                            dynamic = Store.setting(ctx, "dynamic", true)
-                            notif = Store.setting(ctx, "notif", true)
-                            toast = "Restore lokal berhasil, langsung masuk"; refresh()
-                        } else toast = "Belum ada backup lokal"
+                        val text = AutoBackup.localText(ctx)
+                        if (text != null) pickRestoreText = text
+                        else toast = "Belum ada backup lokal"
                     },
                     onRestoreDrive = {
                         scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                runCatching { AutoBackup.restoreDrive(ctx) }
-                                    .getOrDefault(false)
+                            toast = "Ambil backup Drive…"
+                            val text = withContext(Dispatchers.IO) {
+                                runCatching { AutoBackup.driveText(ctx) }.getOrNull()
                             }
-                            if (ok) {
-                                accounts = Store.loadAccounts(ctx)
-                                activeId = Store.activeId(ctx)
-                                dynamic = Store.setting(ctx, "dynamic", true)
-                                notif = Store.setting(ctx, "notif", true)
-                                toast = "Restore Drive berhasil, langsung masuk"; refresh()
-                            } else toast = "Restore Drive gagal / belum ada backup"
+                            if (text != null) pickRestoreText = text
+                            else toast = "Restore Drive gagal / belum ada backup"
                         }
                     },
                 )
@@ -539,6 +539,10 @@ fun EmAiApp(activity: MainActivity) {
                                             }
                                         },
                                         onLongPress = { vibrate(ctx); ctxMsg = m }, onVibrate = { vibrate(ctx) },
+                                        onCopyOtp = { code ->
+                                            clipboard.setText(AnnotatedString(code))
+                                            toast = "Kode $code tersalin"
+                                        },
                                         onClick = {
                                             if (selMode) {
                                                 checked = if (m.uid in checked) checked - m.uid
@@ -908,6 +912,46 @@ fun EmAiApp(activity: MainActivity) {
         )
     }
 
+    pickBackupMode?.let { mode ->
+        AccountPickDialog(
+            title = "Backup akun mana saja?",
+            accounts = accounts.map { Triple(it.id, it.name, it.email) },
+            confirmLabel = "Backup",
+            accent = accent,
+            onDismiss = { pickBackupMode = null },
+            onConfirm = { ids ->
+                pickBackupMode = null
+                if (mode == "file") {
+                    pendingExportIds = ids
+                    exportLauncher.launch("emai-backup.json")
+                } else scope.launch {
+                    backupStatus = "Backup jalan…"
+                    backupStatus = withContext(Dispatchers.IO) {
+                        runCatching { AutoBackup.runNow(ctx, ids) }
+                            .getOrElse { "Backup gagal: ${it.message}" }
+                    }
+                    toast = backupStatus
+                }
+            })
+    }
+    pickRestoreText?.let { text ->
+        AccountPickDialog(
+            title = "Restore akun mana saja?",
+            accounts = Backup.accountsIn(text),
+            confirmLabel = "Restore",
+            accent = accent,
+            onDismiss = { pickRestoreText = null },
+            onConfirm = { ids ->
+                pickRestoreText = null
+                if (Backup.importFromText(ctx, text, ids)) {
+                    accounts = Store.loadAccounts(ctx)
+                    activeId = Store.activeId(ctx)
+                    dynamic = Store.setting(ctx, "dynamic", true)
+                    notif = Store.setting(ctx, "notif", true)
+                    toast = "Restore berhasil, langsung masuk"; refresh()
+                } else toast = "Restore gagal"
+            })
+    }
     if (addOpen) {
         AddAccountDialog(accent,
             onDismiss = { addOpen = false },
@@ -981,7 +1025,7 @@ fun MsgRow(
     m: Msg, accent: Color, selMode: Boolean, checked: Boolean,
     onSwipeTitle: (String?) -> Unit, onReply: () -> Unit, onArchive: () -> Unit,
     onLongPress: () -> Unit, onClick: () -> Unit, onStar: () -> Unit,
-    onVibrate: () -> Unit = {},
+    onVibrate: () -> Unit = {}, onCopyOtp: (String) -> Unit = {},
 ) {
     var dx by remember(m.uid) { mutableFloatStateOf(0f) }
     var buzzed by remember(m.uid) { mutableStateOf(false) }
@@ -1054,6 +1098,13 @@ fun MsgRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp)
             )
+            extractOtp(m.subject)?.let { code ->
+                Text("Salin kode $code", color = Bg, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 5.dp).clip(FieldShape)
+                        .background(accent).clickable { onCopyOtp(code) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp))
+            }
         }
         if (m.hasAttach) Icon(Icons.Filled.AttachFile, "Ada lampiran",
             tint = Muted, modifier = Modifier.size(16.dp))
@@ -1112,7 +1163,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (backupStatus.isBlank())
-                            "Otomatis tiap hari ke Download/EmAi + Google Drive"
+                            "Otomatis 1 minggu sekali ke Download/EmAi + Google Drive"
                         else "Terakhir: $backupStatus",
                         color = Muted, fontSize = 11.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1305,6 +1356,57 @@ fun AddAccountDialog(
                     )
                 ) { e -> busy = false; err = e }
             }) { Text("Sambungkan", color = accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }
+        },
+    )
+}
+
+@Composable
+fun AccountPickDialog(
+    title: String, accounts: List<Triple<String, String, String>>,
+    confirmLabel: String, accent: Color,
+    onDismiss: () -> Unit, onConfirm: (Set<String>) -> Unit,
+) {
+    var checked by remember(accounts) {
+        mutableStateOf(accounts.map { it.first }.toSet())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Cell,
+        title = { Text(title, color = Txt, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (accounts.isEmpty())
+                    Text("Tidak ada akun", color = Muted, fontSize = 13.sp)
+                accounts.forEach { (id, name, email) ->
+                    Row(Modifier.fillMaxWidth().clip(FieldShape)
+                        .clickable {
+                            checked = if (id in checked) checked - id else checked + id
+                        }.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Checkbox(checked = id in checked, onCheckedChange = {
+                            checked = if (it) checked + id else checked - id
+                        }, colors = CheckboxDefaults.colors(
+                            checkedColor = accent, checkmarkColor = Bg,
+                            uncheckedColor = Muted))
+                        Column {
+                            Text(name, color = Txt, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(email, color = Muted, fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = checked.isNotEmpty(),
+                onClick = { onConfirm(checked) }) {
+                Text(confirmLabel, color = accent, fontWeight = FontWeight.Bold)
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }

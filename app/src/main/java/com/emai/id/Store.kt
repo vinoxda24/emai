@@ -97,7 +97,7 @@ object Backup {
         listOf("emai_accounts", "emai_settings", "emai_cache", "emai_notif")
 
     /** Isi backup format muse-multi (kompatibel Youai). Sensitif, jangan log. */
-    fun buildJson(ctx: Context): String {
+    fun buildJson(ctx: Context, accountIds: Set<String>? = null): String {
         val root = JSONObject()
         root.put("app", "muse-multi")
         root.put("backupVersion", 1)
@@ -106,9 +106,22 @@ object Backup {
         PREF_FILES.forEach { name ->
             val entries = JSONObject()
             ctx.getSharedPreferences(name, Context.MODE_PRIVATE).all.forEach { (k, v) ->
+                if (accountIds != null && name == "emai_cache" &&
+                    accountIds.none { k.startsWith("$it|") }) return@forEach
                 val e = JSONObject()
                 when (v) {
-                    is String -> { e.put("type", "string"); e.put("value", v) }
+                    is String -> {
+                        var value = v
+                        if (accountIds != null && name == "emai_accounts" && k == "list") {
+                            val arr = JSONArray(v); val filtered = JSONArray()
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                if (o.optString("id") in accountIds) filtered.put(o)
+                            }
+                            value = filtered.toString()
+                        }
+                        e.put("type", "string"); e.put("value", value)
+                    }
                     is Boolean -> { e.put("type", "boolean"); e.put("value", v) }
                     is Int -> { e.put("type", "int"); e.put("value", v) }
                     is Long -> { e.put("type", "long"); e.put("value", v) }
@@ -122,9 +135,10 @@ object Backup {
         return root.toString(2)
     }
 
-    fun exportTo(ctx: Context, uri: Uri): Boolean = runCatching {
+    fun exportTo(ctx: Context, uri: Uri, accountIds: Set<String>? = null): Boolean =
+        runCatching {
         ctx.contentResolver.openOutputStream(uri, "wt")?.use {
-            it.write(buildJson(ctx).toByteArray(Charsets.UTF_8))
+            it.write(buildJson(ctx, accountIds).toByteArray(Charsets.UTF_8))
         } ?: return false
         true
     }.getOrDefault(false)
@@ -138,8 +152,23 @@ object Backup {
         return importFromText(ctx, text)
     }
 
-    /** Restore: semua akun+sesi kembali, langsung masuk tanpa login ulang. */
-    fun importFromText(ctx: Context, text: String): Boolean = runCatching {
+    /** Daftar akun di dalam file backup (id, nama, email) buat pilihan restore. */
+    fun accountsIn(text: String): List<Triple<String, String, String>> = runCatching {
+        val list = JSONObject(text).getJSONObject("prefs")
+            .getJSONObject("emai_accounts").getJSONObject("list").getString("value")
+        val arr = JSONArray(list)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            Triple(o.optString("id"), o.optString("name"), o.optString("email"))
+        }
+    }.getOrDefault(emptyList())
+
+    /** Restore: akun+sesi kembali, langsung masuk tanpa login ulang.
+     *  accountIds null = semua (timpa total); terisi = gabung akun pilihan saja. */
+    fun importFromText(
+        ctx: Context, text: String, accountIds: Set<String>? = null,
+    ): Boolean = runCatching {
+        if (accountIds != null) return@runCatching importSelected(ctx, text, accountIds)
         val root = JSONObject(text)
         if (root.optString("app") != "muse-multi") return false
         val prefsJson = root.optJSONObject("prefs") ?: return false
@@ -160,4 +189,39 @@ object Backup {
         }
         true
     }.getOrDefault(false)
+
+    private fun importSelected(ctx: Context, text: String, ids: Set<String>): Boolean {
+        val root = JSONObject(text)
+        if (root.optString("app") != "muse-multi") return false
+        val prefsJson = root.optJSONObject("prefs") ?: return false
+        // Akun: gabung, akun pilihan dari backup menggantikan yang sama id-nya
+        val backupList = prefsJson.optJSONObject("emai_accounts")
+            ?.optJSONObject("list")?.optString("value") ?: "[]"
+        val backupArr = JSONArray(backupList)
+        val merged = loadAccounts(ctx).filter { it.id !in ids }.toMutableList()
+        for (i in 0 until backupArr.length()) {
+            val o = backupArr.getJSONObject(i)
+            if (o.optString("id") in ids) merged.add(
+                Account(o.optString("id"), o.optString("name"), o.optString("email"),
+                    o.optString("pass"), o.optString("imap", "imap.gmail.com"),
+                    o.optString("smtp", "smtp.gmail.com"), o.optBoolean("notif", true),
+                    o.optString("refreshToken")))
+        }
+        saveAccounts(ctx, merged)
+        // Cache pesan akun pilihan saja
+        prefsJson.optJSONObject("emai_cache")?.let { cache ->
+            val editor = prefs(ctx, "emai_cache").edit()
+            cache.keys().forEach { k ->
+                if (ids.any { k.startsWith("$it|") }) {
+                    val e = cache.getJSONObject(k)
+                    if (e.optString("type") == "string")
+                        editor.putString(k, e.optString("value"))
+                }
+            }
+            editor.apply()
+        }
+        if (merged.isNotEmpty() && merged.none { it.id == activeId(ctx) })
+            setActiveId(ctx, merged.first().id)
+        return true
+    }
 }

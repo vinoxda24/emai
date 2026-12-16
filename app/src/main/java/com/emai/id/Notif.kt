@@ -50,13 +50,21 @@ object MailNotif {
         )
         val nm = NotificationManagerCompat.from(ctx)
         msgs.take(3).forEach { m ->
-            val n = NotificationCompat.Builder(ctx, CHANNEL)
+            val builder = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(m.from.ifBlank { acc.email })
                 .setContentText(m.subject.ifBlank { "(tanpa subjek)" })
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .build()
+            extractOtp(m.subject)?.let { code ->
+                val copy = PendingIntent.getBroadcast(
+                    ctx, code.hashCode(),
+                    Intent(ctx, CopyOtpReceiver::class.java).putExtra("otp", code),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                builder.addAction(android.R.drawable.ic_menu_edit,
+                    "Salin kode $code", copy)
+            }
+            val n = builder.build()
             try { nm.notify((acc.id.hashCode() + m.uid).toInt(), n) } catch (_: SecurityException) { }
         }
         if (msgs.size > 3) {
@@ -96,5 +104,32 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
         } catch (_: Exception) {
             Result.retry()
         }
+    }
+}
+
+/** Deteksi kode OTP 4-8 digit dengan konteks OTP/verifikasi/kode. */
+fun extractOtp(subject: String, body: String = ""): String? {
+    val text = "$subject\n$body"
+    val ctx = "(?:otp|verifikasi|verification|kode|code|pin|sandi sekali)"
+    Regex("(?i)$ctx[^0-9]{0,40}([0-9]{4,8})\\b").find(text)?.let {
+        return it.groupValues[1]
+    }
+    Regex("(?i)\\b([0-9]{4,8})\\b[^0-9]{0,40}$ctx").find(text)?.let {
+        return it.groupValues[1]
+    }
+    // Subjek berisi kode 6 digit berdiri sendiri
+    if (Regex("(?i)$ctx").containsMatchIn(subject))
+        Regex("\\b([0-9]{6})\\b").find(subject)?.let { return it.groupValues[1] }
+    return null
+}
+
+class CopyOtpReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val code = intent.getStringExtra("otp") ?: return
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("OTP", code))
+        android.widget.Toast.makeText(ctx, "Kode $code tersalin",
+            android.widget.Toast.LENGTH_SHORT).show()
     }
 }

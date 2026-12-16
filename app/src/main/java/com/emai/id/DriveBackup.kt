@@ -36,14 +36,14 @@ object AutoBackup {
     private const val DRIVE_FILE = "emai-backup.json"
 
     fun schedule(ctx: Context) {
-        val req = PeriodicWorkRequestBuilder<BackupWorker>(24, TimeUnit.HOURS)
+        val req = PeriodicWorkRequestBuilder<BackupWorker>(7, TimeUnit.DAYS)
             .setConstraints(
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             ).build()
         WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
             WORK, ExistingPeriodicWorkPolicy.KEEP, req
         )
-        // Cek saat app dibuka: jalan bila backup terakhir >12 jam / belum pernah
+        // Cek saat app dibuka: jalan bila backup terakhir >1 minggu / belum pernah
         val once = OneTimeWorkRequestBuilder<BackupWorker>().build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(
             "$WORK-once", ExistingWorkPolicy.KEEP, once
@@ -59,8 +59,8 @@ object AutoBackup {
             .getString("last_backup_status", "") ?: ""
 
     /** Backup sekarang: lokal selalu, Drive bila ada akun OAuth. Return status. */
-    fun runNow(ctx: Context): String {
-        val json = Backup.buildJson(ctx)
+    fun runNow(ctx: Context, accountIds: Set<String>? = null): String {
+        val json = Backup.buildJson(ctx, accountIds)
         val localOk = writeLocal(ctx, json)
         val drive = runCatching { uploadDrive(ctx, json) }
             .getOrElse { "Drive gagal: ${it.message?.take(80)}" }
@@ -106,10 +106,14 @@ object AutoBackup {
         return ok
     }
 
-    fun restoreLocal(ctx: Context): Boolean {
+    fun localText(ctx: Context): String? {
         val f = File(ctx.filesDir, FILE)
-        if (!f.exists()) return false
-        return Backup.importFromText(ctx, f.readText())
+        return if (f.exists()) f.readText() else null
+    }
+
+    fun restoreLocal(ctx: Context, accountIds: Set<String>? = null): Boolean {
+        val text = localText(ctx) ?: return false
+        return Backup.importFromText(ctx, text, accountIds)
     }
 
     fun hasLocal(ctx: Context): Boolean = File(ctx.filesDir, FILE).exists()
@@ -197,17 +201,20 @@ object AutoBackup {
         return "Drive OK (${acc.email})"
     }
 
-    fun restoreDrive(ctx: Context): Boolean {
-        val acc = driveAccount(ctx) ?: return false
+    fun driveText(ctx: Context): String? {
+        val acc = driveAccount(ctx) ?: return null
         val token = GoogleOAuth.accessToken(acc)
         val folder = folderId(token)
         val id = findFile(
             token, "name='$DRIVE_FILE' and '$folder' in parents and trashed=false"
-        ) ?: return false
-        val text = api(
-            token, "GET", "https://www.googleapis.com/drive/v3/files/$id?alt=media"
-        )
-        return Backup.importFromText(ctx, text)
+        ) ?: return null
+        return api(token, "GET",
+            "https://www.googleapis.com/drive/v3/files/$id?alt=media")
+    }
+
+    fun restoreDrive(ctx: Context, accountIds: Set<String>? = null): Boolean {
+        val text = driveText(ctx) ?: return false
+        return Backup.importFromText(ctx, text, accountIds)
     }
 }
 
@@ -217,7 +224,7 @@ class BackupWorker(ctx: Context, params: WorkerParameters) :
         val ctx = applicationContext
         if (Store.loadAccounts(ctx).isEmpty()) return Result.success()
         val age = System.currentTimeMillis() - AutoBackup.lastMs(ctx)
-        if (age in 1 until 12 * 3600_000L) return Result.success()
+        if (age in 1 until 7 * 24 * 3600_000L) return Result.success()
         return try {
             AutoBackup.runNow(ctx)
             Result.success()
