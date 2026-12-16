@@ -124,6 +124,9 @@ fun EmAiApp(activity: MainActivity) {
     var dynamic by remember { mutableStateOf(Store.setting(ctx, "dynamic", true)) }
     val accent = remember(dynamic) { applyDynamic(ctx, dynamic) }
     var notif by remember { mutableStateOf(Store.setting(ctx, "notif", true)) }
+    val notifPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) { if (notif) MailNotif.schedule(ctx) }
 
     var accounts by remember { mutableStateOf(Store.loadAccounts(ctx)) }
     var activeId by remember { mutableStateOf(Store.activeId(ctx)) }
@@ -277,7 +280,14 @@ fun EmAiApp(activity: MainActivity) {
                     accent, dynamic, notif,
                     onBack = { settingsOpen = false },
                     onDynamic = { dynamic = it; Store.setSetting(ctx, "dynamic", it) },
-                    onNotif = { notif = it; Store.setSetting(ctx, "notif", it) },
+                    onNotif = {
+                        notif = it; Store.setSetting(ctx, "notif", it)
+                        if (it) {
+                            if (Build.VERSION.SDK_INT >= 33)
+                                notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            MailNotif.schedule(ctx)
+                        } else MailNotif.cancel(ctx)
+                    },
                     onBackup = { exportLauncher.launch("emai-backup.json") },
                     onRestore = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                 )
@@ -912,7 +922,8 @@ fun SettingsScreen(
                 Text("Umum", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 SettingRow(Icons.Filled.Palette, "Tema warna dinamis", null, dynamic, onDynamic)
-                SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif)
+                SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif,
+                    accent = accent, clickableIcon = true)
             }
         }
     }
@@ -920,13 +931,17 @@ fun SettingsScreen(
 
 @Composable
 fun SettingRow(icon: ImageVector, title: String, sub: String?,
-               value: Boolean, onChange: (Boolean) -> Unit) {
+               value: Boolean, onChange: (Boolean) -> Unit,
+               accent: Color = AccentCur, clickableIcon: Boolean = false) {
     Row(
         Modifier.fillMaxWidth().padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(icon, null, tint = Txt, modifier = Modifier.size(20.dp))
+        Icon(icon, title,
+            tint = if (clickableIcon) (if (value) accent else Color.Gray) else Txt,
+            modifier = Modifier.size(24.dp).then(
+                if (clickableIcon) Modifier.clickable { onChange(!value) } else Modifier))
         Column(Modifier.weight(1f)) {
             Text(title, color = Txt, fontSize = 14.sp)
             if (sub != null) Text(sub, color = Muted, fontSize = 12.sp)
