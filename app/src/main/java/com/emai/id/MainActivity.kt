@@ -1564,6 +1564,29 @@ fun SettingsScreen(
                         .isIgnoringBatteryOptimizations(settingsCtx.packageName)
                 }
                 if (!batteryOk) {
+                    Box(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)
+                        .fillMaxWidth().heightIn(min = 44.dp).clip(FieldShape)
+                        .background(Cell).clickable {
+                            runCatching {
+                                settingsCtx.startActivity(Intent(
+                                    android.provider.Settings
+                                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse(
+                                        "package:${settingsCtx.packageName}")))
+                            }.onFailure {
+                                runCatching {
+                                    settingsCtx.startActivity(Intent(
+                                        android.provider.Settings
+                                            .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text("Matikan optimasi baterai (push terdegradasi)",
+                            color = accent, fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
                 }
         }
     }
