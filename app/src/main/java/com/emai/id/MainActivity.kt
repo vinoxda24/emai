@@ -66,6 +66,12 @@ val Cell = Color(0xFF332D4D)
 val Txt = Color(0xFFECE9F7)
 val Muted = Color(0xFFA79FC4)
 val Accent0 = Color(0xFFB7A6FF)
+val FieldShape = RoundedCornerShape(16.dp)
+@Composable
+fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent0, unfocusedBorderColor = Muted.copy(alpha = 0.55f),
+    focusedLabelColor = Accent0, unfocusedLabelColor = Muted,
+    cursorColor = Accent0, focusedTextColor = Txt, unfocusedTextColor = Txt)
 
 class MainActivity : FragmentActivity() {
     val oauthCode = mutableStateOf<String?>(null)
@@ -312,7 +318,7 @@ fun EmAiApp(activity: MainActivity) {
                         OutlinedTextField(
                             search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             placeholder = { Text("Cari pengirim / subjek") }, singleLine = true,
-                        )
+                         shape = FieldShape, colors = fieldColors())
                         Spacer(Modifier.height(8.dp))
                     }
                     if (selMode) {
@@ -731,7 +737,7 @@ fun EmAiApp(activity: MainActivity) {
             title = { Text("Edit nama", color = Txt) },
             text = {
                 OutlinedTextField(name, { name = it }, singleLine = true,
-                    label = { Text("Nama") })
+                    label = { Text("Nama") }, shape = FieldShape, colors = fieldColors())
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -929,7 +935,7 @@ fun SettingsScreen(
                     OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
                         label = { Text("PIN baru (min 4 digit)") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), shape = FieldShape, colors = fieldColors())
                     Text("Sidik jari bisa dipakai di layar kunci bila PIN aktif.",
                         color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -987,11 +993,11 @@ fun ComposeScreen(
                 modifier = Modifier.size(22.dp).clickable { onSend(to, subj, body) })
         }
         OutlinedTextField(to, { to = it }, Modifier.fillMaxWidth(),
-            label = { Text("Ke") }, singleLine = true)
+            label = { Text("Ke") }, singleLine = true, shape = FieldShape, colors = fieldColors())
         OutlinedTextField(subj, { subj = it }, Modifier.fillMaxWidth(),
-            label = { Text("Subjek") }, singleLine = true)
+            label = { Text("Subjek") }, singleLine = true, shape = FieldShape, colors = fieldColors())
         OutlinedTextField(body, { body = it },
-            Modifier.fillMaxWidth().weight(1f), label = { Text("Isi") })
+            Modifier.fillMaxWidth().weight(1f), label = { Text("Isi") }, shape = FieldShape, colors = fieldColors())
     }
 }
 
@@ -1014,10 +1020,10 @@ fun AddAccountDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(name, { name = it }, label = { Text("Nama") }, singleLine = true)
+                OutlinedTextField(name, { name = it }, label = { Text("Nama") }, singleLine = true, shape = FieldShape, colors = fieldColors())
                 OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = FieldShape, colors = fieldColors())
                 if (email.endsWith("@gmail.com", true) || email.endsWith("@googlemail.com", true)) {
                     Text("Konfigurasi ditemukan: Gmail", color = accent, fontSize = 13.sp)
                     Button(
@@ -1041,7 +1047,7 @@ fun AddAccountDialog(
                 OutlinedTextField(pass, { pass = it },
                     label = { Text("Password aplikasi") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = FieldShape, colors = fieldColors())
                 if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
                 if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))
             }
@@ -1087,7 +1093,7 @@ fun LockScreen(accent: Color, activity: FragmentActivity, onUnlock: () -> Unit) 
         OutlinedTextField(pin, { pin = it.filter { c -> c.isDigit() }.take(8) },
             label = { Text("PIN") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), shape = FieldShape, colors = fieldColors())
         if (err) Text("PIN salah", color = Color(0xFFFF8A80), fontSize = 12.sp,
             modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(16.dp))
