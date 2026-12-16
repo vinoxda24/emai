@@ -9,10 +9,27 @@ object Store {
     private fun prefs(ctx: Context, name: String) =
         ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
 
+    /** Email duplikat didedupe (Bos): satu email satu akun,
+     *  yang dipertahankan yang sesinya paling lengkap
+     *  (refresh token > password), urutan pertama tetap. */
+    fun dedupe(list: List<Account>): MutableList<Account> {
+        val best = LinkedHashMap<String, Account>()
+        for (a in list) {
+            val key = a.email.trim().lowercase()
+            if (key.isBlank()) continue
+            val cur = best[key]
+            fun score(x: Account) =
+                (if (x.refreshToken.isNotBlank()) 2 else 0) +
+                (if (x.pass.isNotBlank()) 1 else 0)
+            if (cur == null || score(a) > score(cur)) best[key] = a
+        }
+        return best.values.toMutableList()
+    }
+
     fun loadAccounts(ctx: Context): MutableList<Account> {
         val raw = prefs(ctx, "emai_accounts").getString("list", "[]") ?: "[]"
         val arr = JSONArray(raw)
-        return MutableList(arr.length()) { i ->
+        val all = MutableList(arr.length()) { i ->
             val o = arr.getJSONObject(i)
             Account(
                 id = o.optString("id"),
@@ -25,11 +42,23 @@ object Store {
                 refreshToken = o.optString("refreshToken"),
             )
         }
+        val clean = dedupe(all)
+        if (clean.size != all.size) {
+            // Bersihkan duplikat lama sekalian, akun aktif yang
+            // kena dedupe dipindah ke akun yang dipertahankan.
+            val active = all.firstOrNull { it.id == activeId(ctx) }
+            saveAccounts(ctx, clean)
+            if (active != null && clean.none { it.id == active.id })
+                clean.firstOrNull {
+                    it.email.equals(active.email, true)
+                }?.let { setActiveId(ctx, it.id) }
+        }
+        return clean
     }
 
     fun saveAccounts(ctx: Context, list: List<Account>) {
         val arr = JSONArray()
-        list.forEach { a ->
+        dedupe(list).forEach { a ->
             arr.put(JSONObject().apply {
                 put("id", a.id); put("name", a.name); put("email", a.email)
                 put("pass", a.pass); put("imap", a.imapHost); put("smtp", a.smtpHost)

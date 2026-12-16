@@ -78,6 +78,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -446,7 +448,8 @@ fun EmAiApp(activity: MainActivity) {
                 }
                 // Simpan + aktifkan DULU, baru sinkron. Akun tidak hilang
                 // walau tes/sinkron IMAP gagal.
-                accounts = (accounts.filter { it.email != acc.email } + acc).toMutableList()
+                accounts = (accounts.filter {
+                            !it.email.equals(acc.email, true) } + acc).toMutableList()
                 Store.saveAccounts(ctx, accounts)
                 activeId = acc.id; Store.setActiveId(ctx, acc.id)
                 addOpen = false; sheetOpen = false; drawerOpen = false
@@ -1334,7 +1337,8 @@ fun EmAiApp(activity: MainActivity) {
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) { ImapClient(acc).testLogin() }
-                        accounts = (accounts + acc).toMutableList()
+                        accounts = (accounts.filter {
+                    !it.email.equals(acc.email, true) } + acc).toMutableList()
                         Store.saveAccounts(ctx, accounts)
                         activeId = acc.id; Store.setActiveId(ctx, acc.id)
                         addOpen = false; sheetOpen = false; drawerOpen = false
@@ -1722,66 +1726,79 @@ fun AddAccountDialog(
     val ctx = LocalContext.current
     val isGmail = email.endsWith("@gmail.com", true) ||
         email.endsWith("@googlemail.com", true)
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = Cell,
-        title = { Text("Tambah akun", color = Txt) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = FieldShape, colors = fieldColors())
-                if (isGmail) {
-                    Text("Konfigurasi ditemukan: Gmail", color = accent, fontSize = 13.sp)
-                    Button(
-                        onClick = {
-                            if (!OAuthConfig.configured) {
-                                err = "Login Google belum aktif: Client ID OAuth belum diisi " +
-                                    "di app (OAuthConfig.CLIENT_ID)."
-                            } else {
-                                err = null
-                                GoogleOAuth.start(ctx, email)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accent, contentColor = Bg
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Masuk dengan Google") }
-                } else if (email.contains("@")) {
-                    OutlinedTextField(pass, { pass = it },
-                        label = { Text("Password aplikasi") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = FieldShape, colors = fieldColors())
-                }
-                if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
-                if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))
+    // Panel kecil presisi (Bos): lebar maks 320dp, padding rapat.
+    Dialog(onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth(0.86f).widthIn(max = 320.dp)
+                .clip(RoundedCornerShape(20.dp)).background(Cell)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Tambah akun", color = Txt, fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(email, { email = it.trim() },
+                Modifier.fillMaxWidth(), label = { Text("Email") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email),
+                shape = FieldShape, colors = fieldColors())
+            if (isGmail) {
+                Button(
+                    onClick = {
+                        if (!OAuthConfig.configured) {
+                            err = "Login Google belum aktif: Client ID " +
+                                "OAuth belum diisi di app."
+                        } else {
+                            err = null
+                            GoogleOAuth.start(ctx, email)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent, contentColor = Bg),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = FieldShape,
+                ) { Text("Masuk dengan Google", fontSize = 13.sp) }
+            } else if (email.contains("@")) {
+                OutlinedTextField(pass, { pass = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Password aplikasi") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password),
+                    shape = FieldShape, colors = fieldColors())
             }
-        },
-        confirmButton = {
-            if (!isGmail) TextButton(enabled = !busy && email.contains("@") && pass.isNotEmpty(), onClick = {
-                busy = true; err = null
-                onSave(
-                    Account(
-                        id = System.currentTimeMillis().toString(),
-                        name = email.substringBefore("@"),
-                        email = email, pass = pass,
-                        imapHost = if (email.endsWith("@gmail.com", true) ||
-                            email.endsWith("@googlemail.com", true)) "imap.gmail.com"
-                            else "imap." + email.substringAfter("@"),
-                        smtpHost = if (email.endsWith("@gmail.com", true) ||
-                            email.endsWith("@googlemail.com", true)) "smtp.gmail.com"
-                            else "smtp." + email.substringAfter("@"),
-                    )
-                ) { e -> busy = false; err = e }
-            }) { Text("Sambungkan", color = accent) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }
-        },
-    )
+            if (err != null) Text(err!!, color = Color(0xFFFF8A80),
+                fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (busy) CircularProgressIndicator(color = accent,
+                    modifier = Modifier.size(18.dp))
+                TextButton(onClick = onDismiss) {
+                    Text("Batal", color = Muted, fontSize = 13.sp)
+                }
+                if (!isGmail) TextButton(
+                    enabled = !busy && email.contains("@") &&
+                        pass.isNotEmpty(),
+                    onClick = {
+                        busy = true; err = null
+                        onSave(
+                            Account(
+                                id = System.currentTimeMillis().toString(),
+                                name = email.substringBefore("@"),
+                                email = email, pass = pass,
+                                imapHost = "imap." +
+                                    email.substringAfter("@"),
+                                smtpHost = "smtp." +
+                                    email.substringAfter("@"),
+                            )
+                        ) { e -> busy = false; err = e }
+                    }) { Text("Sambungkan", color = accent,
+                        fontSize = 13.sp) }
+            }
+        }
+    }
 }
 
 @Composable
