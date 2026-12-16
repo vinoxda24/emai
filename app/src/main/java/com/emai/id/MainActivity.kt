@@ -484,11 +484,7 @@ fun EmAiApp(activity: MainActivity) {
                         if (text != null) pickRestoreText = text
                         else toast = "Belum ada backup lokal"
                     },
-                    onRestoreDrive = {
-                        if (AutoBackup.driveAccounts(ctx).isEmpty())
-                            toast = "Belum ada akun Google buat Drive"
-                        else pickDriveRestore = true
-                    },
+                    onRestoreDrive = { pickDriveRestore = true },
                 )
             } else if (compose != null) {
                 ComposeScreen(accent, compose!!,
@@ -921,13 +917,13 @@ fun EmAiApp(activity: MainActivity) {
                             })
                     }
                 }
-                if (toast != null) {
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp)
-                            .clip(RoundedCornerShape(14.dp)).background(Cell)
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) { Text(toast!!, color = Txt, fontSize = 13.sp) }
-                }
+            }
+            if (toast != null) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 140.dp)
+                        .clip(RoundedCornerShape(14.dp)).background(Cell)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) { Text(toast!!, color = Txt, fontSize = 13.sp) }
             }
         }
     }
@@ -1094,7 +1090,11 @@ fun EmAiApp(activity: MainActivity) {
     if (pickDriveRestore) {
         DriveAccountPickDialog(
             title = "Ambil backup dari Drive akun mana?",
-            accounts = AutoBackup.driveAccounts(ctx)
+            accounts = accounts.filter {
+                it.refreshToken.isNotBlank() ||
+                    it.email.endsWith("@gmail.com", true) ||
+                    it.email.endsWith("@googlemail.com", true)
+            }.ifEmpty { accounts }
                 .map { Triple(it.id, it.name, it.email) },
             defaultId = AutoBackup.savedDriveAccountId(ctx) ?: activeId,
             confirmLabel = "Ambil",
@@ -1346,20 +1346,20 @@ fun SettingsScreen(
                             "Otomatis 1 minggu sekali ke Download/EmAi + Google Drive"
                         else "Terakhir: $backupStatus",
                         color = Muted, fontSize = 11.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.weight(1f).clip(FieldShape).background(accent)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(FieldShape).background(accent)
                             .clickable { onBackupNow() }.padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center) {
                             Text("Backup sekarang", color = Bg, fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold)
                         }
-                        Box(Modifier.weight(1f).clip(FieldShape).background(Cell)
+                        Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(FieldShape).background(Cell)
                             .clickable { onRestoreLocal() }.padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center) {
                             Text("Restore lokal", color = Txt, fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold)
                         }
-                        Box(Modifier.weight(1f).clip(FieldShape).background(Cell)
+                        Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(FieldShape).background(Cell)
                             .clickable { onRestoreDrive() }.padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center) {
                             Text("Restore Drive", color = Txt, fontSize = 12.sp,
