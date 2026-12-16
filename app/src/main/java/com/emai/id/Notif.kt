@@ -1512,33 +1512,6 @@ class CopyOtpReceiver : BroadcastReceiver() {
 object OtpBubble {
     private var view: android.view.View? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    @Volatile private var circleBmp: android.graphics.Bitmap? = null
-
-    /** Bitmap lingkaran 144px, decode+potong di background thread dan
-     *  di-cache: dulu decode 512px + canvas di main thread tiap bubble
-     *  tampil, ikut menyumbang Choreographer skipped frames. */
-    private fun circleBitmap(app: Context): android.graphics.Bitmap? {
-        circleBmp?.let { return it }
-        val bmp = runCatching {
-            android.graphics.BitmapFactory.decodeResource(
-                app.resources, R.drawable.mail_icon)
-        }.getOrNull() ?: return null
-        val size = 144
-        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, size, size, true)
-        val circle = android.graphics.Bitmap.createBitmap(
-            size, size, android.graphics.Bitmap.Config.ARGB_8888)
-        android.graphics.Canvas(circle).apply {
-            val paint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                shader = android.graphics.BitmapShader(
-                    scaled, android.graphics.Shader.TileMode.CLAMP,
-                    android.graphics.Shader.TileMode.CLAMP)
-            }
-            drawCircle(size / 2f, size / 2f, size / 2f, paint)
-        }
-        circleBmp = circle
-        return circle
-    }
 
     fun show(ctx: Context, code: String) {
         val app = ctx.applicationContext
@@ -1552,10 +1525,7 @@ object OtpBubble {
                 Intent(app, MailWatchService::class.java)
                     .putExtra("bubbleHold", true))
         }
-        Thread {
-            // Default v0.1.32: lingkaran gambar mail
-            val circle = circleBitmap(app)
-            handler.post {
+        handler.post {
             runCatching {
                 // Batalkan timer hide bubble sebelumnya: timer lama yang
                 // ngga dibatalkan membunuh bubble baru di tengah jalan.
@@ -1564,16 +1534,8 @@ object OtpBubble {
                     as android.view.WindowManager
                 view?.let { runCatching { wm.removeView(it) } }
                 val d = app.resources.displayMetrics.density
-                // Bubble lingkaran pakai gambar mail (icon app), kode di
-                // bawahnya, klik di mana saja = salin kode.
-                // Icon dikecilin atas permintaan Bos (72 -> 48dp).
-                val img = android.widget.ImageView(app).apply {
-                    if (circle != null) setImageBitmap(circle)
-                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                    adjustViewBounds = true
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        (48 * d).toInt(), (48 * d).toInt())
-                }
+                // Bubble tinggal kode OTP saja melayang transparan
+                // (Bos: background + logo dibuang).
                 // Kode penuh 6-8 digit satu baris: dulu "OTP 492817"
                 // di box sempit ke-wrap jadi tampil "4928" saja.
                 // Lebar tetap 180dp + auto-size, tidak kepotong.
@@ -1586,7 +1548,8 @@ object OtpBubble {
                     maxLines = 1
                     setSingleLine(true)
                     includeFontPadding = false
-                    setTextColor(0xFF171423.toInt())
+                    setTextColor(0xFFECE9F7.toInt())
+                    setShadowLayer(6f, 0f, 2f, 0xCC000000.toInt())
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                     gravity = android.view.Gravity.CENTER
                     layoutParams = android.widget.LinearLayout.LayoutParams(
@@ -1595,29 +1558,13 @@ object OtpBubble {
                     setPadding((8 * d).toInt(), (6 * d).toInt(),
                         (8 * d).toInt(), 0)
                 }
-                val hint = android.widget.TextView(app).apply {
-                    text = "OTP • ketuk buat salin"
-                    textSize = 12f
-                    maxLines = 1
-                    setSingleLine(true)
-                    includeFontPadding = false
-                    setTextColor(0xFF171423.toInt())
-                    gravity = android.view.Gravity.CENTER
-                    setPadding((8 * d).toInt(), (2 * d).toInt(),
-                        (8 * d).toInt(), (8 * d).toInt())
-                }
                 val box = android.widget.LinearLayout(app).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     gravity = android.view.Gravity.CENTER_HORIZONTAL
                     setPadding((10 * d).toInt(), (10 * d).toInt(),
                         (10 * d).toInt(), (4 * d).toInt())
-                    background = android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = 32 * d
-                        setColor(0xFFB7A6FF.toInt())
-                    }
-                    elevation = 12 * d
-                    minimumWidth = (196 * d).toInt()
-                    addView(img); addView(tv); addView(hint)
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    addView(tv)
                     setOnClickListener {
                         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
@@ -1656,8 +1603,7 @@ object OtpBubble {
                     "Bubble gagal: ${e.message?.take(80)}",
                     android.widget.Toast.LENGTH_LONG).show()
             }
-            }
-        }.apply { isDaemon = true }.start()
+        }
     }
 
     fun hide(ctx: Context) {
