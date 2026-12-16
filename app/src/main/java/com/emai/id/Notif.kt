@@ -1124,19 +1124,33 @@ class MailWatchService : Service() {
             var http = 0
             var lastId = ""
             try {
-                val q = java.net.URLEncoder.encode(
+                // AKAR OTP ngga ketemu: email OTP masuk folder Spam,
+                // bukan Inbox (bukti screenshot Bos). Pantau dua-duanya:
+                // Inbox 5 terbaru + Spam 5 terbaru khusus konteks OTP
+                // (includeSpamTrash wajib, labelIds SPAM saja tidak cukup).
+                fun listIds(path: String): List<String> {
+                    val (code, json) = gmailGet(acc, path)
+                    http = code
+                    if (code !in 200..299 || json == null)
+                        throw Exception("Gmail API HTTP $code " +
+                            (json?.optJSONObject("error")
+                                ?.optString("message")?.take(80) ?: ""))
+                    val arr = json.optJSONArray("messages")
+                    return List(arr?.length() ?: 0) {
+                        arr!!.getJSONObject(it).optString("id")
+                    }.filter { it.isNotBlank() }
+                }
+                val qInbox = java.net.URLEncoder.encode(
                     "in:inbox newer_than:2d", "UTF-8")
-                val (code, json) = gmailGet(acc,
-                    "messages?labelIds=INBOX&maxResults=5&q=$q")
-                http = code
-                if (code !in 200..299 || json == null)
-                    throw Exception("Gmail API HTTP $code " +
-                        (json?.optJSONObject("error")
-                            ?.optString("message")?.take(80) ?: ""))
-                val arr = json.optJSONArray("messages")
-                val ids = List(arr?.length() ?: 0) {
-                    arr!!.getJSONObject(it).optString("id")
-                }.filter { it.isNotBlank() }
+                val inboxIds = listIds(
+                    "messages?labelIds=INBOX&maxResults=5&q=$qInbox")
+                val qSpam = java.net.URLEncoder.encode(
+                    "in:spam newer_than:2d " +
+                        "(otp OR kode OR verifikasi OR verification OR code)",
+                    "UTF-8")
+                val spamIds = listIds(
+                    "messages?includeSpamTrash=true&maxResults=5&q=$qSpam")
+                val ids = (inboxIds + spamIds).distinct()
                 lastId = ids.firstOrNull() ?: ""
 
                 val prefs = getSharedPreferences(
@@ -1167,7 +1181,13 @@ class MailWatchService : Service() {
                         throw Exception("Gmail API get HTTP $gCode")
                     val (msg, body) = parseGmailMessage(id, gJson)
                     val codeOtp = extractOtp(msg.subject, body)
+                    val labelArr = gJson.optJSONArray("labelIds")
+                    val inSpam = (0 until (labelArr?.length() ?: 0)).any {
+                        labelArr!!.optString(it) == "SPAM"
+                    }
                     val bunyikan = when {
+                        // Spam hanya OTP yang bunyi, sisanya diam.
+                        inSpam && codeOtp == null -> false
                         // Akun non-aktif: hanya OTP bunyi.
                         !isActive(acc) && codeOtp == null -> false
                         // Baseline anti-banjir: diam, kecuali OTP
