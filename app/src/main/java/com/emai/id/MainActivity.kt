@@ -1022,8 +1022,8 @@ fun EmAiApp(activity: MainActivity) {
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 290.dp).width(240.dp)
-                            .clip(FieldShape).background(Panel).padding(10.dp)
+                        Modifier.padding(start = 10.dp, bottom = 290.dp).width(288.dp)
+                            .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
                         Column {
                             Box(
@@ -1032,10 +1032,10 @@ fun EmAiApp(activity: MainActivity) {
                                     .background(Color(0xFF4A4270))
                             )
                             Spacer(Modifier.height(8.dp))
-                            accounts.chunked(2).forEach { row ->
+                            accounts.chunked(4).forEach { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     row.forEach { acc ->
                                         val on = acc.id == active?.id
@@ -1050,18 +1050,18 @@ fun EmAiApp(activity: MainActivity) {
                                                         // list tak nutup, bg pindah
                                                     },
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                                ).padding(horizontal = 6.dp, vertical = 4.dp)
+                                                ).padding(horizontal = 4.dp, vertical = 3.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(acc.name, fontSize = 10.sp, lineHeight = 12.sp,
+                                                Text(acc.name, fontSize = 9.5.sp, lineHeight = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = if (on) Bg else Txt,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false))
                                                 val unread = unreadMap[acc.id] ?: 0
                                                 if (unread > 0) Box(
-                                                    Modifier.size(if (unread > 99) 22.dp else 18.dp)
+                                                    Modifier.size(if (unread > 99) 18.dp else 14.dp)
                                                         .clip(CircleShape)
                                                         .background(if (on) Bg else accent)
                                                         .border(1.dp,
@@ -1071,19 +1071,16 @@ fun EmAiApp(activity: MainActivity) {
                                                     Text(
                                                         if (unread > 99) "99+" else unread.toString(),
                                                         color = if (on) accent else Bg,
-                                                        fontSize = 7.5.sp, lineHeight = 7.5.sp,
+                                                        fontSize = 6.5.sp, lineHeight = 6.5.sp,
                                                         style = BadgeTextStyle,
                                                         fontWeight = FontWeight.Bold, maxLines = 1)
                                                 }
                                             }
-                                            Text(acc.email, fontSize = 8.5.sp, lineHeight = 10.sp,
-                                                color = if (on) Color(0xFF3D3660) else Muted,
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(4.dp))
                             }
                             if (accounts.isEmpty())
                                 Text("Belum ada akun", color = Muted, fontSize = 12.sp)
