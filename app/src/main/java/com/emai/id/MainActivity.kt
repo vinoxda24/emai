@@ -795,14 +795,24 @@ fun EmAiApp(activity: MainActivity) {
                     }
                 }
 
-                // Burger bulat bawah kiri + tulis bulat bawah kanan (bg sama)
+                // Burger bulat bawah kiri + tulis bulat bawah kanan (bg sama).
+                // Pas list akun keluar burger berubah jadi + tambah akun;
+                // list ditutup burger balik ikon burger.
                 Box(
                     Modifier.align(Alignment.BottomStart).zIndex(10f)
                         .padding(18.dp).size(52.dp)
                         .clip(CircleShape).background(Panel)
-                        .clickable { drawerOpen = !drawerOpen; sheetOpen = false },
+                        .clickable {
+                            if (sheetOpen) addOpen = true
+                            else { drawerOpen = !drawerOpen; sheetOpen = false }
+                        },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Menu, "Menu", tint = accent, modifier = Modifier.size(30.dp)) }
+                ) {
+                    Icon(
+                        if (sheetOpen) Icons.Filled.Add else Icons.Filled.Menu,
+                        if (sheetOpen) "Tambah akun" else "Menu",
+                        tint = accent, modifier = Modifier.size(30.dp))
+                }
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(18.dp).size(52.dp)
                         .clip(CircleShape).background(Panel)
