@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -98,6 +100,30 @@ fun applyDynamic(ctx: Context, on: Boolean): Color {
     return AccentCur
 }
 val FieldShape = RoundedCornerShape(16.dp)
+/** Font Neue Einstellung sama Youai. Hierarki: judul Bold/SemiBold,
+ *  isi Regular, label Medium, teks redup Regular. */
+val NeueEinstellung = FontFamily(
+    Font(R.font.neue_einstellung_regular, FontWeight.Normal),
+    Font(R.font.neue_einstellung_medium, FontWeight.Medium),
+    Font(R.font.neue_einstellung_semibold, FontWeight.SemiBold),
+    Font(R.font.neue_einstellung_bold, FontWeight.Bold),
+)
+val EmAiTypography = Typography(
+    displayLarge = Typography().displayLarge.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Bold),
+    displayMedium = Typography().displayMedium.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Bold),
+    headlineLarge = Typography().headlineLarge.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Bold),
+    headlineMedium = Typography().headlineMedium.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.SemiBold),
+    headlineSmall = Typography().headlineSmall.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.SemiBold),
+    titleLarge = Typography().titleLarge.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.SemiBold),
+    titleMedium = Typography().titleMedium.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.SemiBold),
+    titleSmall = Typography().titleSmall.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Medium),
+    bodyLarge = Typography().bodyLarge.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Normal),
+    bodyMedium = Typography().bodyMedium.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Normal),
+    bodySmall = Typography().bodySmall.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Normal),
+    labelLarge = Typography().labelLarge.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Medium),
+    labelMedium = Typography().labelMedium.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Medium),
+    labelSmall = Typography().labelSmall.copy(fontFamily = NeueEinstellung, fontWeight = FontWeight.Medium),
+)
 @Composable
 fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = AccentCur, unfocusedBorderColor = Muted.copy(alpha = 0.55f),
@@ -112,7 +138,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         handleOAuthIntent(intent)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(
+            MaterialTheme(typography = EmAiTypography, colorScheme = darkColorScheme(
                 primary = Accent0, onPrimary = Bg0, background = Bg0,
                 surface = Panel0, onSurface = Txt0,
                 surfaceVariant = Panel0, onSurfaceVariant = Muted0,
@@ -337,7 +363,7 @@ fun EmAiApp(activity: MainActivity) {
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Bg, surface = Panel)) {
+    MaterialTheme(typography = EmAiTypography, colorScheme = darkColorScheme(primary = accent, background = Bg, surface = Panel)) {
         Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.systemBars)) {
             if (reading != null) {
                 val m = reading!!
@@ -743,7 +769,7 @@ fun EmAiApp(activity: MainActivity) {
                                                 modifier = Modifier.size(30.dp))
                                             if (badge != null) {
                                                 Text(badge, color = accent, fontSize = 10.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.align(Alignment.TopEnd)
                                                         .clip(RoundedCornerShape(99.dp))
                                                         .background(Bg)
@@ -807,7 +833,7 @@ fun EmAiApp(activity: MainActivity) {
                                                 if (unread > 0) Text(
                                                     if (unread > 99) "99+" else unread.toString(),
                                                     color = if (on) accent else Bg, fontSize = 8.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.clip(CircleShape)
                                                         .background(if (on) Bg else accent)
                                                         .padding(horizontal = 5.dp, vertical = 1.dp))
@@ -1135,7 +1161,7 @@ fun MsgRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (checked) Text("✓", color = Bg, fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold)
+                    fontWeight = FontWeight.Bold)
             }
         }
         if (!selMode) {
@@ -1202,7 +1228,7 @@ fun SettingsScreen(
         ) {
             // Backup paling atas, ikon aja sebaris
             Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel).padding(8.dp)) {
-                Text("Backup", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                Text("Backup", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 Row(
                     Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
@@ -1250,7 +1276,7 @@ fun SettingsScreen(
                 }
             }
             Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Panel).padding(8.dp)) {
-                Text("Umum", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                Text("Umum", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 SettingRow(Icons.Filled.Palette, "Tema warna dinamis", null, dynamic, onDynamic)
                 SettingRow(Icons.Filled.Notifications, "Notifikasi", null, notif, onNotif,
