@@ -247,6 +247,17 @@ fun EmAiApp(activity: MainActivity) {
     var pickBackupMode by remember { mutableStateOf<String?>(null) }
     var pickDriveBackupIds by remember { mutableStateOf<Set<String>?>(null) }
     var pickDriveRestore by remember { mutableStateOf(false) }
+    // Restore Drive tanpa akun login (mis. habis hapus data): login Google
+    // dulu buat pilih akun Drive sumber, habis itu ambil backup-nya.
+    var pendingDriveRestore by remember {
+        mutableStateOf(ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
+            .getBoolean("pending_drive_restore", false))
+    }
+    fun setPendingDriveRestore(v: Boolean) {
+        pendingDriveRestore = v
+        ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("pending_drive_restore", v).apply()
+    }
     var pickRestoreText by remember { mutableStateOf<String?>(null) }
     var pendingExportIds by remember { mutableStateOf<Set<String>?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -320,6 +331,7 @@ fun EmAiApp(activity: MainActivity) {
         val oerr = activity.oauthError.value
         if (oerr != null) {
             toast = "Login Google dibatalkan/gagal: $oerr"
+            setPendingDriveRestore(false)
             activity.oauthError.value = null
         } else if (code != null && code != handledOAuthCode) {
             // JANGAN null-kan oauthCode di sini: key LaunchedEffect berubah ->
@@ -341,7 +353,17 @@ fun EmAiApp(activity: MainActivity) {
                 activeId = acc.id; Store.setActiveId(ctx, acc.id)
                 addOpen = false; sheetOpen = false; drawerOpen = false
                 folder = "Inbox"
-                toast = "Akun Google tersambung, sinkron…"
+                if (pendingDriveRestore) {
+                    setPendingDriveRestore(false)
+                    toast = "Ambil backup Drive ${acc.email}…"
+                    val text = withContext(Dispatchers.IO) {
+                        runCatching { AutoBackup.driveText(ctx, acc.id) }.getOrNull()
+                    }
+                    if (text != null) pickRestoreText = text
+                    else toast = "Belum ada backup di Drive ${acc.email}"
+                } else {
+                    toast = "Akun Google tersambung, sinkron…"
+                }
                 refresh(acc, "Inbox", limit = 10)
             } catch (e: Exception) {
                 toast = "Login Google gagal: ${e.message}"
@@ -484,7 +506,19 @@ fun EmAiApp(activity: MainActivity) {
                         if (text != null) pickRestoreText = text
                         else toast = "Belum ada backup lokal"
                     },
-                    onRestoreDrive = { pickDriveRestore = true },
+                    onRestoreDrive = {
+                        val hasDrive = accounts.any {
+                            it.refreshToken.isNotBlank() ||
+                                it.email.endsWith("@gmail.com", true) ||
+                                it.email.endsWith("@googlemail.com", true)
+                        }
+                        if (hasDrive) pickDriveRestore = true
+                        else {
+                            setPendingDriveRestore(true)
+                            toast = "Login Google buat pilih akun Drive…"
+                            GoogleOAuth.start(ctx, "")
+                        }
+                    },
                 )
             } else if (compose != null) {
                 ComposeScreen(accent, compose!!,
