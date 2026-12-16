@@ -431,11 +431,11 @@ class MailWatchService : Service() {
     }
 
     // Batasan Bos: jangan semua akun realtime aktif bersamaan biar
-    // OTP ngga tenggelam. Maks 4 akun bersamaan: akun aktif selalu
-    // penuh (IDLE + poll 20 dtk), 3 slot lain bergiliran antar akun
+    // OTP ngga tenggelam. Maks 2 akun bersamaan: akun aktif selalu
+    // penuh (IDLE + poll 20 dtk), 1 slot lain bergiliran antar akun
     // sisanya (IDLE rotasi 5 menit, polling rotasi tiap siklus).
     // Akun non-aktif hanya membunyikan OTP, email biasa diam.
-    private val maxRealtime = 4
+    private val maxRealtime = 2
     @Volatile private var lastAccountSig = ""
     @Volatile private var idleOffset = 0
     @Volatile private var idleRotateAt = 0L
@@ -1018,7 +1018,7 @@ class MailWatchService : Service() {
 
     /**
      * Polling independen selalu jalan selama realtime on, siklus
-     * 20 detik, akun paralel terbatas (pool 4) — dulu berurutan
+     * 20 detik, akun paralel terbatas (pool 2) — dulu berurutan
      * ±14 akun jadi satu putaran menit-an, bukan 25 detik.
      * Akun Gmail/OAuth: Gmail API messages.list jalur utama
      * (HTTPS pendek, dedupe seen-set per message ID; pola studi
@@ -1046,7 +1046,7 @@ class MailWatchService : Service() {
             Thread.sleep(500); slept += 500
         }
         skipPollDelay = false
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
             pollAliveAt = cycleStart
@@ -1059,9 +1059,9 @@ class MailWatchService : Service() {
                 val all = accounts().filter {
                     !synchronized(authStopped) { it.id in authStopped }
                 }
-                // Batasan bersamaan tetap maks 4 (aktif + 3 giliran),
-                // tapi siklus 5 detik: 14 akun semua kepolling dalam
-                // ±20 detik. Dulu siklus 20 detik x rotasi 4 akun =
+                // Batasan bersamaan maks 2 (aktif + 1 giliran, Bos:
+                // 2 aja cukup), siklus 5 detik rotasi akun sisanya.
+                // Dulu siklus 20 detik x rotasi 4 akun =
                 // akun non-aktif nunggu ±80 detik, OTP telat muncul
                 // (bukti HP Bos v0.1.31: kirim 17:08:50, bubble
                 // baru 17:10:11 pas app dibuka).
