@@ -1012,6 +1012,23 @@ fun EmAiApp(activity: MainActivity) {
                                     fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
                             }
+                            // Badge belum dibaca cuma di panel akun bawah,
+                            // buat akun yang dipilih/aktif saja.
+                            val activeUnread = active?.let { unreadMap[it.id] } ?: 0
+                            if (activeUnread > 0) Box(
+                                Modifier.padding(end = 6.dp)
+                                    .size(if (activeUnread > 99) 26.dp else 22.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                                    .border(1.dp, Bg, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (activeUnread > 99) "99+" else activeUnread.toString(),
+                                    color = Bg, fontSize = 9.sp, lineHeight = 9.sp,
+                                    style = BadgeTextStyle,
+                                    fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                             Icon(Icons.Filled.KeyboardArrowUp, "List akun", tint = accent,
                                 modifier = Modifier.size(22.dp))
                         }
@@ -1058,27 +1075,12 @@ fun EmAiApp(activity: MainActivity) {
                                                     onLongClick = { vibrate(ctx); ctxAcc = acc },
                                                 ).padding(horizontal = 4.dp, vertical = 3.dp)
                                         ) {
+                                            // List akun nama doang bersih, tanpa badge.
+                                            // Badge cuma di panel akun bawah akun aktif.
                                             Text(acc.name, fontSize = 9.5.sp, lineHeight = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (on) Bg else Txt,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            val unread = unreadMap[acc.id] ?: 0
-                                            if (unread > 0) Box(
-                                                Modifier.padding(top = 2.dp)
-                                                    .size(if (unread > 99) 18.dp else 14.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (on) Bg else accent)
-                                                    .border(1.dp,
-                                                        if (on) accent else Bg, CircleShape),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    if (unread > 99) "99+" else unread.toString(),
-                                                    color = if (on) accent else Bg,
-                                                    fontSize = 6.5.sp, lineHeight = 6.5.sp,
-                                                    style = BadgeTextStyle,
-                                                    fontWeight = FontWeight.Bold, maxLines = 1)
-                                            }
                                         }
                                     }
                                     repeat(accCols - row.size) { Spacer(Modifier.weight(1f)) }
