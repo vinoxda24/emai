@@ -745,27 +745,6 @@ fun EmAiApp(activity: MainActivity) {
                         Modifier.padding(start = 10.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Panel akun di atas menu drawer (tanpa PP): nama+email aktif,
-                        // klik membuka list akun
-                        Row(
-                            Modifier.width(240.dp).clip(FieldShape)
-                                .background(Panel)
-                                .clickable { sheetOpen = true }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(active?.name ?: "Belum ada akun", color = Txt,
-                                    fontSize = 14.sp, lineHeight = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(active?.email ?: "Klik buat tambah akun", color = Muted,
-                                    fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.Filled.KeyboardArrowUp, "List akun", tint = accent,
-                                modifier = Modifier.size(22.dp))
-                        }
                         // Panel menu ikon saja 3 baris, urutan dibalik, Inbox bawah
                         Column(
                             Modifier.width(240.dp).clip(FieldShape)
@@ -818,6 +797,27 @@ fun EmAiApp(activity: MainActivity) {
                                     }
                                 }
                             }
+                        }
+                        // Panel akun bawah drawer (tanpa PP): nama+email aktif,
+                        // klik membuka list akun
+                        Row(
+                            Modifier.width(240.dp).clip(FieldShape)
+                                .background(Panel)
+                                .clickable { sheetOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(active?.name ?: "Belum ada akun", color = Txt,
+                                    fontSize = 14.sp, lineHeight = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(active?.email ?: "Klik buat tambah akun", color = Muted,
+                                    fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Filled.KeyboardArrowUp, "List akun", tint = accent,
+                                modifier = Modifier.size(22.dp))
                         }
                     }
                 }
