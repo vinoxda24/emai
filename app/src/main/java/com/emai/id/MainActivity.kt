@@ -244,6 +244,8 @@ fun EmAiApp(activity: MainActivity) {
     var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
     var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
     var pickBackupMode by remember { mutableStateOf<String?>(null) }
+    var pickDriveBackupIds by remember { mutableStateOf<Set<String>?>(null) }
+    var pickDriveRestore by remember { mutableStateOf(false) }
     var pickRestoreText by remember { mutableStateOf<String?>(null) }
     var pendingExportIds by remember { mutableStateOf<Set<String>?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -482,14 +484,9 @@ fun EmAiApp(activity: MainActivity) {
                         else toast = "Belum ada backup lokal"
                     },
                     onRestoreDrive = {
-                        scope.launch {
-                            toast = "Ambil backup Drive…"
-                            val text = withContext(Dispatchers.IO) {
-                                runCatching { AutoBackup.driveText(ctx) }.getOrNull()
-                            }
-                            if (text != null) pickRestoreText = text
-                            else toast = "Restore Drive gagal / belum ada backup"
-                        }
+                        if (AutoBackup.driveAccounts(ctx).isEmpty())
+                            toast = "Belum ada akun Google buat Drive"
+                        else pickDriveRestore = true
                     },
                 )
             } else if (compose != null) {
@@ -1056,13 +1053,60 @@ fun EmAiApp(activity: MainActivity) {
                 if (mode == "file") {
                     pendingExportIds = ids
                     exportLauncher.launch("emai-backup.json")
-                } else scope.launch {
+                } else if (AutoBackup.driveAccounts(ctx).isEmpty()) {
+                    scope.launch {
+                        backupStatus = "Backup jalan…"
+                        backupStatus = withContext(Dispatchers.IO) {
+                            runCatching { AutoBackup.runNow(ctx, ids) }
+                                .getOrElse { "Backup gagal: ${it.message}" }
+                        }
+                        toast = backupStatus
+                    }
+                } else {
+                    // Lanjut pilih akun tujuan Drive buat nyimpan backup
+                    pickDriveBackupIds = ids
+                }
+            })
+    }
+    pickDriveBackupIds?.let { ids ->
+        DriveAccountPickDialog(
+            title = "Simpan backup ke Drive akun mana?",
+            accounts = AutoBackup.driveAccounts(ctx)
+                .map { Triple(it.id, it.name, it.email) },
+            defaultId = AutoBackup.savedDriveAccountId(ctx) ?: activeId,
+            confirmLabel = "Backup",
+            accent = accent,
+            onDismiss = { pickDriveBackupIds = null },
+            onConfirm = { driveId ->
+                pickDriveBackupIds = null
+                scope.launch {
                     backupStatus = "Backup jalan…"
                     backupStatus = withContext(Dispatchers.IO) {
-                        runCatching { AutoBackup.runNow(ctx, ids) }
+                        runCatching { AutoBackup.runNow(ctx, ids, driveId) }
                             .getOrElse { "Backup gagal: ${it.message}" }
                     }
                     toast = backupStatus
+                }
+            })
+    }
+    if (pickDriveRestore) {
+        DriveAccountPickDialog(
+            title = "Ambil backup dari Drive akun mana?",
+            accounts = AutoBackup.driveAccounts(ctx)
+                .map { Triple(it.id, it.name, it.email) },
+            defaultId = AutoBackup.savedDriveAccountId(ctx) ?: activeId,
+            confirmLabel = "Ambil",
+            accent = accent,
+            onDismiss = { pickDriveRestore = false },
+            onConfirm = { driveId ->
+                pickDriveRestore = false
+                scope.launch {
+                    toast = "Ambil backup Drive…"
+                    val text = withContext(Dispatchers.IO) {
+                        runCatching { AutoBackup.driveText(ctx, driveId) }.getOrNull()
+                    }
+                    if (text != null) pickRestoreText = text
+                    else toast = "Restore Drive gagal / belum ada backup"
                 }
             })
     }
@@ -1541,6 +1585,59 @@ fun AccountPickDialog(
         confirmButton = {
             TextButton(enabled = checked.isNotEmpty(),
                 onClick = { onConfirm(checked) }) {
+                Text(confirmLabel, color = accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal", color = Muted) }
+        },
+    )
+}
+
+/** Pilih satu akun Gmail tujuan/sumber Drive (radio, bukan centang banyak). */
+@Composable
+fun DriveAccountPickDialog(
+    title: String, accounts: List<Triple<String, String, String>>,
+    defaultId: String?, confirmLabel: String, accent: Color,
+    onDismiss: () -> Unit, onConfirm: (String) -> Unit,
+) {
+    var selected by remember(accounts, defaultId) {
+        mutableStateOf(
+            accounts.firstOrNull { it.first == defaultId }?.first
+                ?: accounts.firstOrNull()?.first
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Cell,
+        title = { Text(title, color = Txt, fontSize = 16.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (accounts.isEmpty())
+                    Text("Tidak ada akun Google", color = Muted, fontSize = 13.sp)
+                accounts.forEach { (id, name, email) ->
+                    Row(Modifier.fillMaxWidth().clip(FieldShape)
+                        .clickable { selected = id }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RadioButton(selected = selected == id,
+                            onClick = { selected = id },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = accent, unselectedColor = Muted))
+                        Column {
+                            Text(name, color = Txt, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(email, color = Muted, fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = selected != null,
+                onClick = { selected?.let(onConfirm) }) {
                 Text(confirmLabel, color = accent, fontWeight = FontWeight.Bold)
             }
         },

@@ -58,11 +58,29 @@ object AutoBackup {
         ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
             .getString("last_backup_status", "") ?: ""
 
-    /** Backup sekarang: lokal selalu, Drive bila ada akun OAuth. Return status. */
-    fun runNow(ctx: Context, accountIds: Set<String>? = null): String {
+    /** Akun Gmail (OAuth) yang bisa jadi tujuan/sumber Drive. */
+    fun driveAccounts(ctx: Context): List<Account> =
+        Store.loadAccounts(ctx).filter { it.refreshToken.isNotBlank() }
+
+    /** Akun tujuan Drive terakhir dipilih Bos (buat backup otomatis). */
+    fun savedDriveAccountId(ctx: Context): String? =
+        ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE)
+            .getString("drive_backup_account_id", null)
+
+    /**
+     * Backup sekarang: lokal selalu, Drive ke akun tujuan pilihan Bos.
+     * driveAccountId null (backup otomatis) = pakai pilihan terakhir Bos.
+     */
+    fun runNow(
+        ctx: Context, accountIds: Set<String>? = null,
+        driveAccountId: String? = null,
+    ): String {
+        if (driveAccountId != null)
+            ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE).edit()
+                .putString("drive_backup_account_id", driveAccountId).apply()
         val json = Backup.buildJson(ctx, accountIds)
         val localOk = writeLocal(ctx, json)
-        val drive = runCatching { uploadDrive(ctx, json) }
+        val drive = runCatching { uploadDrive(ctx, json, driveAccountId) }
             .getOrElse { "Drive gagal: ${it.message?.take(80)}" }
         val status = (if (localOk) "Lokal OK" else "Lokal gagal") + " • " + drive
         ctx.getSharedPreferences("emai_settings", Context.MODE_PRIVATE).edit()
@@ -120,11 +138,13 @@ object AutoBackup {
 
     // ---- Google Drive (scope drive.file) ----
 
-    private fun driveAccount(ctx: Context): Account? {
-        val accounts = Store.loadAccounts(ctx)
-        return accounts.firstOrNull {
-            it.id == Store.activeId(ctx) && it.refreshToken.isNotBlank()
-        } ?: accounts.firstOrNull { it.refreshToken.isNotBlank() }
+    private fun driveAccount(ctx: Context, accountId: String? = null): Account? {
+        val accounts = driveAccounts(ctx)
+        if (accountId != null) return accounts.firstOrNull { it.id == accountId }
+        // Otomatis: pilihan terakhir Bos, lalu akun aktif, lalu akun pertama
+        return accounts.firstOrNull { it.id == savedDriveAccountId(ctx) }
+            ?: accounts.firstOrNull { it.id == Store.activeId(ctx) }
+            ?: accounts.firstOrNull()
     }
 
     private fun api(
@@ -171,8 +191,8 @@ object AutoBackup {
         ).getString("id")
     }
 
-    fun uploadDrive(ctx: Context, json: String): String {
-        val acc = driveAccount(ctx)
+    fun uploadDrive(ctx: Context, json: String, accountId: String? = null): String {
+        val acc = driveAccount(ctx, accountId)
             ?: return "Drive lewati (belum login Google)"
         val token = GoogleOAuth.accessToken(acc)
         val folder = folderId(token)
@@ -201,8 +221,8 @@ object AutoBackup {
         return "Drive OK (${acc.email})"
     }
 
-    fun driveText(ctx: Context): String? {
-        val acc = driveAccount(ctx) ?: return null
+    fun driveText(ctx: Context, accountId: String? = null): String? {
+        val acc = driveAccount(ctx, accountId) ?: return null
         val token = GoogleOAuth.accessToken(acc)
         val folder = folderId(token)
         val id = findFile(
@@ -212,8 +232,11 @@ object AutoBackup {
             "https://www.googleapis.com/drive/v3/files/$id?alt=media")
     }
 
-    fun restoreDrive(ctx: Context, accountIds: Set<String>? = null): Boolean {
-        val text = driveText(ctx) ?: return false
+    fun restoreDrive(
+        ctx: Context, accountIds: Set<String>? = null,
+        driveAccountId: String? = null,
+    ): Boolean {
+        val text = driveText(ctx, driveAccountId) ?: return false
         return Backup.importFromText(ctx, text, accountIds)
     }
 }
