@@ -1298,6 +1298,8 @@ fun AddAccountDialog(
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    val isGmail = email.endsWith("@gmail.com", true) ||
+        email.endsWith("@googlemail.com", true)
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Cell,
         title = { Text("Tambah akun", color = Txt) },
@@ -1309,14 +1311,13 @@ fun AddAccountDialog(
                 OutlinedTextField(email, { email = it.trim() }, label = { Text("Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = FieldShape, colors = fieldColors())
-                if (email.endsWith("@gmail.com", true) || email.endsWith("@googlemail.com", true)) {
+                if (isGmail) {
                     Text("Konfigurasi ditemukan: Gmail", color = accent, fontSize = 13.sp)
                     Button(
                         onClick = {
                             if (!OAuthConfig.configured) {
                                 err = "Login Google belum aktif: Client ID OAuth belum diisi " +
-                                    "di app (OAuthConfig.CLIENT_ID). Pakai password aplikasi " +
-                                    "di bawah sebagai cadangan."
+                                    "di app (OAuthConfig.CLIENT_ID)."
                             } else {
                                 err = null
                                 GoogleOAuth.start(ctx, email)
@@ -1327,18 +1328,18 @@ fun AddAccountDialog(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Masuk dengan Google") }
-                    Text("atau pakai password aplikasi:", color = Muted, fontSize = 12.sp)
+                } else if (email.contains("@")) {
+                    OutlinedTextField(pass, { pass = it },
+                        label = { Text("Password aplikasi") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = FieldShape, colors = fieldColors())
                 }
-                OutlinedTextField(pass, { pass = it },
-                    label = { Text("Password aplikasi") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = FieldShape, colors = fieldColors())
                 if (err != null) Text(err!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
                 if (busy) CircularProgressIndicator(color = accent, modifier = Modifier.size(20.dp))
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && email.contains("@") && pass.isNotEmpty(), onClick = {
+            if (!isGmail) TextButton(enabled = !busy && email.contains("@") && pass.isNotEmpty(), onClick = {
                 busy = true; err = null
                 onSave(
                     Account(
