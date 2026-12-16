@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -149,6 +150,7 @@ fun EmAiApp(activity: MainActivity) {
     var swipeTitle by remember { mutableStateOf<String?>(null) }
     var msgs by remember { mutableStateOf<List<Msg>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var syncLimit by remember { mutableStateOf(50) }
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
@@ -176,13 +178,18 @@ fun EmAiApp(activity: MainActivity) {
     var pendingExportIds by remember { mutableStateOf<Set<String>?>(null) }
     val clipboard = LocalClipboardManager.current
 
-    fun refresh(target: Account? = active, targetFolder: String = folder) {
+    fun refresh(target: Account? = active, targetFolder: String = folder,
+                limit: Int = syncLimit, keepShown: Boolean = false) {
         val acc = target ?: run { msgs = emptyList(); return }
-        msgs = Store.cachedMsgs(ctx, acc.id, targetFolder)
+        if (!keepShown) msgs = Store.cachedMsgs(ctx, acc.id, targetFolder)
+            .sortedByDescending { it.uid }.take(limit)
         loading = true; error = null
         scope.launch {
             try {
-                val fresh = withContext(Dispatchers.IO) { ImapClient(acc).fetch(targetFolder) }
+                // Batas sinkron: hanya email terbaru (limit terakhir), terbaru di atas
+                val fresh = withContext(Dispatchers.IO) {
+                    ImapClient(acc).fetch(targetFolder, limit)
+                }.sortedByDescending { it.uid }
                 // Jangan timpa tampilan bila akun/folder sudah berganti
                 if (activeId == acc.id && folder == targetFolder) msgs = fresh
                 Store.cacheMsgs(ctx, acc.id, targetFolder, fresh)
@@ -192,8 +199,8 @@ fun EmAiApp(activity: MainActivity) {
             } finally { loading = false }
         }
     }
-    // Sinkron otomatis: app dibuka, akun/folder berganti
-    LaunchedEffect(active?.id, folder) { refresh() }
+    // Sinkron otomatis: app dibuka, akun/folder berganti (balik ke 50 terbaru)
+    LaunchedEffect(active?.id, folder) { syncLimit = 50; refresh(limit = 50) }
     // Sinkron otomatis tiap app kembali ke depan (ON_RESUME)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, active?.id, folder) {
@@ -486,7 +493,7 @@ fun EmAiApp(activity: MainActivity) {
                     }
                     val pullState = rememberPullToRefreshState()
                     PullToRefreshBox(
-                        isRefreshing = loading, onRefresh = { refresh() },
+                        isRefreshing = loading, onRefresh = { syncLimit = 50; refresh(limit = 50) },
                         state = pullState, modifier = Modifier.weight(1f),
                         indicator = {
                             PullToRefreshDefaults.Indicator(
@@ -495,11 +502,11 @@ fun EmAiApp(activity: MainActivity) {
                                 modifier = Modifier.align(Alignment.TopCenter))
                         }
                     ) {
-                        val shown = if (search.isBlank()) msgs else searchResults
+                        val shown = (if (search.isBlank()) msgs else searchResults)
                             ?: msgs.filter {
                                 it.from.contains(search, true) ||
                                     it.subject.contains(search, true)
-                            }
+                            }).sortedByDescending { it.uid }
                         if (active == null) {
                             Column(
                                 Modifier.fillMaxSize().padding(24.dp),
@@ -532,7 +539,19 @@ fun EmAiApp(activity: MainActivity) {
                                 ) { Text("Coba lagi") }
                             }
                         } else {
-                            LazyColumn(Modifier.fillMaxSize()) {
+                            val listState = rememberLazyListState()
+                            LaunchedEffect(listState, shown.size, syncLimit, loading) {
+                                snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                                    .collect { last ->
+                                        if (last != null && shown.isNotEmpty() &&
+                                            last >= shown.size - 5 && shown.size >= syncLimit &&
+                                            !loading && search.isBlank()) {
+                                            syncLimit += 50
+                                            refresh(limit = syncLimit, keepShown = true)
+                                        }
+                                    }
+                            }
+                            LazyColumn(Modifier.fillMaxSize(), state = listState) {
                                 items(shown, key = { it.uid }) { m ->
                                     MsgRow(
                                         m, accent, selMode, m.uid in checked,
@@ -596,6 +615,13 @@ fun EmAiApp(activity: MainActivity) {
                                         },
                                     )
                                     HorizontalDivider(color = Panel, thickness = 1.dp)
+                                }
+                                if (loading && shown.size >= 50) item {
+                                    Row(Modifier.fillMaxWidth().padding(16.dp),
+                                        horizontalArrangement = Arrangement.Center) {
+                                        CircularProgressIndicator(color = accent,
+                                            modifier = Modifier.size(20.dp))
+                                    }
                                 }
                                 item { Spacer(Modifier.height(96.dp)) }
                             }
