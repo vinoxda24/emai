@@ -434,7 +434,7 @@ class MailWatchService : Service() {
     // buat OTP biar ngga tenggelam. Akun aktif urutan pertama
     // rotasi; polling giliran tiap siklus 5 detik, IDLE rotasi
     // 5 menit. Akun non-aktif hanya membunyikan OTP.
-    private val maxRealtime = 8
+    private val maxRealtime = 1
     @Volatile private var lastAccountSig = ""
     @Volatile private var idleOffset = 0
     @Volatile private var idleRotateAt = 0L
@@ -1043,7 +1043,7 @@ class MailWatchService : Service() {
             Thread.sleep(500); slept += 500
         }
         skipPollDelay = false
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(1)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
             pollAliveAt = cycleStart
@@ -1084,8 +1084,8 @@ class MailWatchService : Service() {
                 // menahan rotasi akun lain.
             }
             var s = SystemClock.elapsedRealtime() - cycleStart
-            while (running && s < 3_000) {
-                Thread.sleep(minOf(500L, 3_000 - s))
+            while (running && s < 5_000) {
+                Thread.sleep(minOf(500L, 5_000 - s))
                 s = SystemClock.elapsedRealtime() - cycleStart
             }
         }
@@ -1653,35 +1653,6 @@ object OtpBubble {
                     android.graphics.PixelFormat.TRANSLUCENT).apply {
                     gravity = android.view.Gravity.TOP or android.view.Gravity.END
                     x = (16 * d).toInt(); y = (110 * d).toInt()
-                }
-                // Bubble bisa digeser, lepas nempel tepi terdekat;
-                // ketuk tetap salin, tahan tetap sembunyi.
-                var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
-                box.setOnTouchListener { _, ev ->
-                    when (ev.actionMasked) {
-                        android.view.MotionEvent.ACTION_DOWN -> {
-                            downX = ev.rawX; downY = ev.rawY; startX = lp.x; startY = lp.y; moved = false; false
-                        }
-                        android.view.MotionEvent.ACTION_MOVE -> {
-                            val dx = (ev.rawX - downX).toInt(); val dy = (ev.rawY - downY).toInt()
-                            if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) moved = true
-                            if (moved) {
-                                lp.x = (startX - dx).coerceAtLeast(0)
-                                lp.y = (startY + dy).coerceAtLeast(0)
-                                runCatching { wm.updateViewLayout(box, lp) }
-                            }
-                            moved
-                        }
-                        android.view.MotionEvent.ACTION_UP -> {
-                            if (moved) {
-                                val screenW = app.resources.displayMetrics.widthPixels
-                                lp.x = if (ev.rawX < screenW / 2) screenW else (16 * d).toInt()
-                                runCatching { wm.updateViewLayout(box, lp) }
-                            }
-                            moved
-                        }
-                        else -> false
-                    }
                 }
                 wm.addView(box, lp)
                 view = box

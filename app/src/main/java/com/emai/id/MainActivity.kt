@@ -1038,7 +1038,7 @@ fun EmAiApp(activity: MainActivity) {
 
                 // Daftar akun: list ke bawah (bukan grid), nama lengkap
                 // ngga kepotong. Panel cukup sheet bawah, jangan nutupin
-                // inbox (Bos).
+                // inbox (Bos, basis v0.1.45).
                 AnimatedVisibility(
                     visible = sheetOpen,
                     enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
@@ -1067,7 +1067,6 @@ fun EmAiApp(activity: MainActivity) {
                                             onClick = {
                                                 activeId = acc.id
                                                 Store.setActiveId(ctx, acc.id)
-                                                // list tak nutup, bg pindah
                                             },
                                             onLongClick = { vibrate(ctx); ctxAcc = acc },
                                         )
