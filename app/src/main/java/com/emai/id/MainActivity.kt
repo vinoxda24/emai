@@ -1036,77 +1036,55 @@ fun EmAiApp(activity: MainActivity) {
                     }
                 }
 
-                // List akun muncul di ATAS panel menu (drawer tetap tampil,
-                // panel akun tetap di bawah menu), jangan mojok di bawah layar.
-                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 92 (di atas burger).
+                // Daftar akun: list ke bawah (bukan grid), nama lengkap
+                // ngga kepotong. Panel cukup sheet bawah, jangan nutupin
+                // inbox (Bos).
                 AnimatedVisibility(
                     visible = sheetOpen,
                     enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
                     exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(280)),
-                    modifier = Modifier.align(Alignment.BottomStart)
+                    modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    // Lebar panel presisi naik mulus ikut kolom, teks gede
-                    // nama utuh ngga kepotong: lebar 2=240, 3=272, 4=340,
-                    // 5=396, 6=444dp; teks 15/14/13/12.5/11.5sp, pil pas
-                    // nama (padding 4dp) muat di sel. Lebar
-                    // dibatasi lebar layar - 20dp biar ngga keluar layar.
-                    val panelW = minOf(340, LocalConfiguration.current.screenWidthDp - 20)
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 290.dp)
-                            .width(panelW.dp)
+                        Modifier.padding(horizontal = 10.dp, vertical = 84.dp)
+                            .fillMaxWidth()
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
-                        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                             Box(
                                 Modifier.align(Alignment.CenterHorizontally).width(34.dp)
                                     .height(4.dp).clip(RoundedCornerShape(99.dp))
                                     .background(Color(0xFF4A4270))
                             )
                             Spacer(Modifier.height(8.dp))
-                            accounts.chunked(2).forEach { row ->
+                            accounts.forEach { acc ->
+                                val on = acc.id == active?.id
                                 Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (on) accent else Color.Transparent)
+                                        .combinedClickable(
+                                            onClick = {
+                                                activeId = acc.id
+                                                Store.setActiveId(ctx, acc.id)
+                                                // list tak nutup, bg pindah
+                                            },
+                                            onLongClick = { vibrate(ctx); ctxAcc = acc },
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    row.forEach { acc ->
-                                        val on = acc.id == active?.id
-                                        Column(
-                                            Modifier.weight(1f)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        activeId = acc.id
-                                                        Store.setActiveId(ctx, acc.id)
-                                                        // list tak nutup, bg pindah
-                                                    },
-                                                    onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                                )
-                                        ) {
-                                            // Pil background terpilih presisi pas nama,
-                                            // ngga kepanjangan kosong selebar sel.
-                                            // Panel 6 kolom agak tinggi: padding
-                                            // vertikal pil lebih lega.
-                                            Box(
-                                                Modifier.clip(RoundedCornerShape(99.dp))
-                                                    .background(if (on) accent else Color.Transparent)
-                                                    .padding(
-                                                        horizontal = 4.dp,
-                                                        vertical = if (accCols >= 6) 5.dp else 4.dp
-                                                    )
-                                            ) {
-                                                // List akun nama doang bersih, tanpa badge.
-                                                // Badge cuma di panel akun bawah akun aktif.
-                                                Text(acc.name,
-                                                    // Teks gede presisi per kolom
-fontSize = 14.sp, lineHeight = 18.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (on) Bg else Txt,
-                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(acc.name,
+                                            fontSize = 15.sp, lineHeight = 19.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (on) Bg else Txt)
+                                        Text(acc.email,
+                                            fontSize = 12.sp, lineHeight = 15.sp,
+                                            color = if (on) Bg else Muted)
                                     }
-                                    repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                Spacer(Modifier.height(if (accCols >= 6) 6.dp else 4.dp))
+                                Spacer(Modifier.height(4.dp))
                             }
                             if (accounts.isEmpty())
                                 Text("Belum ada akun", color = Muted, fontSize = 12.sp)
@@ -1604,26 +1582,6 @@ fun SettingsScreen(
                 SettingRow(Icons.Filled.Bolt, "Realtime OTP",
                     "Kode OTP langsung muncul, tanpa nunggu", realtime, onRealtime,
                     accent = accent, clickableIcon = true)
-                Row(Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Icon(Icons.Filled.GridView, "Kolom list akun", tint = Txt,
-                        modifier = Modifier.size(24.dp))
-                    Text("Kolom list akun", color = Txt, fontSize = 14.sp,
-                        modifier = Modifier.weight(1f))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(2, 3, 4, 5, 6).forEach { n ->
-                            Box(Modifier.size(32.dp).clip(CircleShape)
-                                .background(if (n == accCols) accent else Cell)
-                                .clickable { onAccCols(n) },
-                                contentAlignment = Alignment.Center) {
-                                Text(n.toString(),
-                                    color = if (n == accCols) Bg else Txt,
-                                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
                 SettingRow(Icons.Filled.ChatBubble, "Bubble OTP",
                     "Pop-up melayang di atas app lain, klik salin kode",
                     bubble, onBubble, accent = accent, clickableIcon = true)
