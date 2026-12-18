@@ -1050,25 +1050,20 @@ fun EmAiApp(activity: MainActivity) {
                     // 5=396, 6=444dp; teks 15/14/13/12.5/11.5sp, pil pas
                     // nama (padding 4dp) muat di sel. Lebar
                     // dibatasi lebar layar - 20dp biar ngga keluar layar.
-                    val panelW = minOf(
-                        when (accCols) {
-                            2 -> 240; 3 -> 272; 4 -> 340; 5 -> 396; else -> 444
-                        },
-                        LocalConfiguration.current.screenWidthDp - 20
-                    )
+                    val panelW = minOf(340, LocalConfiguration.current.screenWidthDp - 20)
                     Box(
                         Modifier.padding(start = 10.dp, bottom = 290.dp)
                             .width(panelW.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
-                        Column {
+                        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                             Box(
                                 Modifier.align(Alignment.CenterHorizontally).width(34.dp)
                                     .height(4.dp).clip(RoundedCornerShape(99.dp))
                                     .background(Color(0xFF4A4270))
                             )
                             Spacer(Modifier.height(8.dp))
-                            accounts.chunked(accCols).forEach { row ->
+                            accounts.chunked(2).forEach { row ->
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1102,21 +1097,14 @@ fun EmAiApp(activity: MainActivity) {
                                                 // Badge cuma di panel akun bawah akun aktif.
                                                 Text(acc.name,
                                                     // Teks gede presisi per kolom
-                                                    fontSize = when (accCols) {
-                                                        2 -> 15.sp; 3 -> 14.sp; 4 -> 13.sp
-                                                        5 -> 12.5.sp; else -> 11.5.sp
-                                                    },
-                                                    lineHeight = when (accCols) {
-                                                        2 -> 19.sp; 3 -> 18.sp; 4 -> 17.sp
-                                                        5 -> 16.sp; else -> 15.sp
-                                                    },
+fontSize = 14.sp, lineHeight = 18.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = if (on) Bg else Txt,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     }
-                                    repeat(accCols - row.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                                 Spacer(Modifier.height(if (accCols >= 6) 6.dp else 4.dp))
                             }
