@@ -349,6 +349,7 @@ fun EmAiApp(activity: MainActivity) {
     var readingAtt by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var unreadMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
+    var expandedCats by remember { mutableStateOf<Set<String>>(emptySet()) }
     var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
     var pickBackupMode by remember { mutableStateOf<String?>(null) }
     var pickDriveBackupIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -843,8 +844,38 @@ fun EmAiApp(activity: MainActivity) {
                                         }
                                     }
                             }
+                            // Pencarian berkategori pengirim: header ringkas
+                            // "Nama (N kata cocok)", ketuk buat buka/tutup,
+                            // list ngga langsung panjang melebar.
+                            val grouped = if (search.isBlank()) emptyMap()
+                                else shown.groupBy { it.from.ifBlank { "(tanpa pengirim)" } }
+                                    .entries.sortedByDescending { it.value.size }
+                            val display: List<Any> = if (search.isBlank()) shown
+                                else grouped.flatMap { (cat, list) ->
+                                    listOf<Any>(cat to list.size) +
+                                        if (cat in expandedCats) list else emptyList()
+                                }
                             LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                                items(shown, key = { it.uid }) { m ->
+                                items(display, key = { if (it is Msg) "m" + it.uid else "c" + (it as Pair<*, *>).first }) { item ->
+                                  if (item is Pair<*, *>) {
+                                    val cat = item.first as String; val n = item.second as Int
+                                    Row(Modifier.fillMaxWidth().clickable {
+                                        expandedCats = if (cat in expandedCats) expandedCats - cat else expandedCats + cat
+                                    }.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(cat, color = Txt, fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f))
+                                        Text("$n cocok", color = accent, fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold)
+                                        Icon(if (cat in expandedCats) Icons.Filled.KeyboardArrowUp
+                                            else Icons.Filled.KeyboardArrowDown, null,
+                                            tint = accent, modifier = Modifier.size(20.dp))
+                                    }
+                                    HorizontalDivider(color = Panel, thickness = 1.dp)
+                                  } else {
+                                    val m = item as Msg
                                     MsgRow(
                                         m, accent, selMode, m.uid in checked,
                                         onSwipeTitle = { swipeTitle = it },
@@ -887,6 +918,7 @@ fun EmAiApp(activity: MainActivity) {
                                         },
                                     )
                                     HorizontalDivider(color = Panel, thickness = 1.dp)
+                                  }
                                 }
                                 if (loading && shown.size >= 10) item {
                                     Row(Modifier.fillMaxWidth().padding(16.dp),
