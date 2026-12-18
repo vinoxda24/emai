@@ -16,7 +16,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -1036,54 +1038,85 @@ fun EmAiApp(activity: MainActivity) {
                     }
                 }
 
-                // Daftar akun: list ke bawah (bukan grid), nama lengkap
-                // ngga kepotong. Panel cukup sheet bawah, jangan nutupin
-                // inbox (Bos, basis v0.1.45).
+                // List akun muncul di ATAS panel menu (drawer tetap tampil,
+                // panel akun tetap di bawah menu), jangan mojok di bawah layar.
+                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 92 (di atas burger).
                 AnimatedVisibility(
                     visible = sheetOpen,
-                    enter = slideInVertically(tween(320)) { it } + fadeIn(tween(320)),
-                    exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(280)),
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    // Buka/nutup kayak tikar: panel list email saja yang
+                    // mengembang/menyusut ke bawah, drawer menu tetap tampil.
+                    enter = expandVertically(tween(320), expandFrom = Alignment.Bottom) +
+                        fadeIn(tween(320)),
+                    exit = shrinkVertically(tween(280), shrinkTowards = Alignment.Bottom) +
+                        fadeOut(tween(280)),
+                    modifier = Modifier.align(Alignment.BottomStart)
                 ) {
+                    // Lebar panel list email sama persis panel menu (240dp),
+                    // tingginya dipendekin (maks 240dp, sisanya scroll).
                     Box(
-                        Modifier.padding(horizontal = 10.dp, vertical = 84.dp)
-                            .fillMaxWidth()
+                        Modifier.padding(start = 10.dp, bottom = 290.dp)
+                            .width(240.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
-                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                            // Strip di atas panel: klik nutup panel list email
+                            // saja ke bawah kayak tikar, menu tetap kebuka.
                             Box(
-                                Modifier.align(Alignment.CenterHorizontally).width(34.dp)
-                                    .height(4.dp).clip(RoundedCornerShape(99.dp))
-                                    .background(Color(0xFF4A4270))
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            accounts.forEach { acc ->
-                                val on = acc.id == active?.id
+                                Modifier.fillMaxWidth().height(20.dp)
+                                    .clickable { sheetOpen = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier.width(34.dp).height(4.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(Color(0xFF4A4270))
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            accounts.chunked(2).forEach { row ->
                                 Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(if (on) accent else Color.Transparent)
-                                        .combinedClickable(
-                                            onClick = {
-                                                activeId = acc.id
-                                                Store.setActiveId(ctx, acc.id)
-                                            },
-                                            onLongClick = { vibrate(ctx); ctxAcc = acc },
-                                        )
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(acc.name,
-                                            fontSize = 15.sp, lineHeight = 19.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (on) Bg else Txt)
-                                        Text(acc.email,
-                                            fontSize = 12.sp, lineHeight = 15.sp,
-                                            color = if (on) Bg else Muted)
+                                    row.forEach { acc ->
+                                        val on = acc.id == active?.id
+                                        Column(
+                                            Modifier.weight(1f)
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        activeId = acc.id
+                                                        Store.setActiveId(ctx, acc.id)
+                                                        // list tak nutup, bg pindah
+                                                    },
+                                                    onLongClick = { vibrate(ctx); ctxAcc = acc },
+                                                )
+                                        ) {
+                                            // Pil background terpilih presisi pas nama,
+                                            // ngga kepanjangan kosong selebar sel.
+                                            // Panel 6 kolom agak tinggi: padding
+                                            // vertikal pil lebih lega.
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(99.dp))
+                                                    .background(if (on) accent else Color.Transparent)
+                                                    .padding(
+                                                        horizontal = 4.dp,
+                                                        vertical = if (accCols >= 6) 5.dp else 4.dp
+                                                    )
+                                            ) {
+                                                // List akun nama doang bersih, tanpa badge.
+                                                // Badge cuma di panel akun bawah akun aktif.
+                                                Text(acc.name,
+                                                    // Teks gede presisi per kolom
+fontSize = 13.sp, lineHeight = 16.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (on) Bg else Txt,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
                                     }
+                                    repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(if (accCols >= 6) 6.dp else 4.dp))
                             }
                             if (accounts.isEmpty())
                                 Text("Belum ada akun", color = Muted, fontSize = 12.sp)
