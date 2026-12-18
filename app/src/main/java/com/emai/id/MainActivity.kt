@@ -851,11 +851,14 @@ fun EmAiApp(activity: MainActivity) {
                                 if (search.isBlank()) emptyList()
                                 else shown.groupBy { extractEmail(it.from).lowercase().ifBlank { "(tanpa pengirim)" } }
                                     .entries.sortedByDescending { it.value.size }
-                            val display: List<Any> = if (search.isBlank()) shown
-                                else grouped.flatMap { (cat, list) ->
-                                    listOf<Any>(cat to list.size) +
-                                        if (cat in expandedCats) list else emptyList()
+                            val display: List<Any> = if (search.isBlank()) shown else {
+                                val out = mutableListOf<Any>()
+                                for ((cat, list) in grouped) {
+                                    out.add(cat to list.size)
+                                    if (cat in expandedCats) out.addAll(list)
                                 }
+                                out
+                            }
                             LazyColumn(Modifier.fillMaxSize(), state = listState) {
                                 items(display, key = { if (it is Msg) "m" + it.uid else "c" + (it as Pair<*, *>).first }) { item ->
                                   if (item is Pair<*, *>) {
