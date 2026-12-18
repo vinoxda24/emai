@@ -847,7 +847,8 @@ fun EmAiApp(activity: MainActivity) {
                             // Pencarian berkategori pengirim: header ringkas
                             // "Nama (N kata cocok)", ketuk buat buka/tutup,
                             // list ngga langsung panjang melebar.
-                            val grouped = if (search.isBlank()) emptyMap()
+                            val grouped: List<Map.Entry<String, List<Msg>>> =
+                                if (search.isBlank()) emptyList()
                                 else shown.groupBy { extractEmail(it.from).lowercase().ifBlank { "(tanpa pengirim)" } }
                                     .entries.sortedByDescending { it.value.size }
                             val display: List<Any> = if (search.isBlank()) shown
