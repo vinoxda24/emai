@@ -1654,6 +1654,35 @@ object OtpBubble {
                     gravity = android.view.Gravity.TOP or android.view.Gravity.END
                     x = (16 * d).toInt(); y = (110 * d).toInt()
                 }
+                // Bubble bisa digeser, lepas nempel tepi terdekat;
+                // ketuk tetap salin, tahan tetap sembunyi.
+                var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+                box.setOnTouchListener { _, ev ->
+                    when (ev.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            downX = ev.rawX; downY = ev.rawY; startX = lp.x; startY = lp.y; moved = false; false
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            val dx = (ev.rawX - downX).toInt(); val dy = (ev.rawY - downY).toInt()
+                            if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) moved = true
+                            if (moved) {
+                                lp.x = (startX - dx).coerceAtLeast(0)
+                                lp.y = (startY + dy).coerceAtLeast(0)
+                                runCatching { wm.updateViewLayout(box, lp) }
+                            }
+                            moved
+                        }
+                        android.view.MotionEvent.ACTION_UP -> {
+                            if (moved) {
+                                val screenW = app.resources.displayMetrics.widthPixels
+                                lp.x = if (ev.rawX < screenW / 2) screenW else (16 * d).toInt()
+                                runCatching { wm.updateViewLayout(box, lp) }
+                            }
+                            moved
+                        }
+                        else -> false
+                    }
+                }
                 wm.addView(box, lp)
                 view = box
                 handler.postDelayed({ hide(app) }, 30_000)
