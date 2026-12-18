@@ -434,7 +434,7 @@ class MailWatchService : Service() {
     // buat OTP biar ngga tenggelam. Akun aktif urutan pertama
     // rotasi; polling giliran tiap siklus 5 detik, IDLE rotasi
     // 5 menit. Akun non-aktif hanya membunyikan OTP.
-    private val maxRealtime = 1
+    private val maxRealtime = 8
     @Volatile private var lastAccountSig = ""
     @Volatile private var idleOffset = 0
     @Volatile private var idleRotateAt = 0L
@@ -1043,7 +1043,7 @@ class MailWatchService : Service() {
             Thread.sleep(500); slept += 500
         }
         skipPollDelay = false
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(1)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
         while (running) {
             val cycleStart = SystemClock.elapsedRealtime()
             pollAliveAt = cycleStart
@@ -1084,8 +1084,8 @@ class MailWatchService : Service() {
                 // menahan rotasi akun lain.
             }
             var s = SystemClock.elapsedRealtime() - cycleStart
-            while (running && s < 5_000) {
-                Thread.sleep(minOf(500L, 5_000 - s))
+            while (running && s < 3_000) {
+                Thread.sleep(minOf(500L, 3_000 - s))
                 s = SystemClock.elapsedRealtime() - cycleStart
             }
         }
