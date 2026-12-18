@@ -848,7 +848,7 @@ fun EmAiApp(activity: MainActivity) {
                             // "Nama (N kata cocok)", ketuk buat buka/tutup,
                             // list ngga langsung panjang melebar.
                             val grouped = if (search.isBlank()) emptyMap()
-                                else shown.groupBy { it.from.ifBlank { "(tanpa pengirim)" } }
+                                else shown.groupBy { extractEmail(it.from).lowercase().ifBlank { "(tanpa pengirim)" } }
                                     .entries.sortedByDescending { it.value.size }
                             val display: List<Any> = if (search.isBlank()) shown
                                 else grouped.flatMap { (cat, list) ->
