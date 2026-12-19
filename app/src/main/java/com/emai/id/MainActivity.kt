@@ -97,6 +97,11 @@ val Muted0 = Color(0xFFA79FC4); val Accent0 = Color(0xFFB7A6FF)
 var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
 var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
 var Muted by mutableStateOf(Muted0); var AccentCur by mutableStateOf(Accent0)
+/** Baris hasil pencarian belum/sudah dipakai registrasi. */
+data class UsageHeader(val text: String, val key: String)
+data class UsageAcc(val acc: Account, val info: String,
+                    val used: Boolean, val failed: Boolean = false)
+
 /** Angka badge pas di tengah lingkaran: buang font padding + pangkas line height. */
 val BadgeTextStyle = TextStyle(
     textAlign = TextAlign.Center,
@@ -350,6 +355,11 @@ fun EmAiApp(activity: MainActivity) {
     var unreadMap by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var searchResults by remember { mutableStateOf<List<Msg>?>(null) }
     var expandedCats by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Cek belum/sudah dipakai registrasi: accId -> jumlah email cocok
+    // pengirim/subjek di Inbox akun itu, null = gagal cek.
+    var usageMap by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
+    var usageChecking by remember { mutableStateOf(false) }
+    var usedMarks by remember { mutableStateOf(Store.usedMarks(ctx)) }
     var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
     var pickBackupMode by remember { mutableStateOf<String?>(null) }
     var pickDriveBackupIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -408,6 +418,26 @@ fun EmAiApp(activity: MainActivity) {
         searchResults = try {
             withContext(Dispatchers.IO) { ImapClient(acc).search(folder, search) }
         } catch (_: Exception) { null }
+    }
+    // Cek semua akun paralel: akun mana yang sudah ada email dari layanan
+    // yang dicari (sudah dipakai registrasi) dan mana yang masih bersih.
+    LaunchedEffect(search, accounts.joinToString(",") { it.id }) {
+        if (search.isBlank()) {
+            usageMap = emptyMap(); usageChecking = false; return@LaunchedEffect
+        }
+        delay(800)
+        usageChecking = true; usageMap = emptyMap()
+        val q = search.trim()
+        usageMap = coroutineScope {
+            accounts.map { a ->
+                async(Dispatchers.IO) {
+                    a.id to runCatching {
+                        ImapClient(a).searchCount("Inbox", q)
+                    }.getOrNull()
+                }
+            }.awaitAll().toMap()
+        }
+        usageChecking = false
     }
     LaunchedEffect(msgs, folder, active?.id) {
         val acc = active ?: return@LaunchedEffect
@@ -755,7 +785,7 @@ fun EmAiApp(activity: MainActivity) {
                     if (searchOpen) {
                         OutlinedTextField(
                             search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            placeholder = { Text("Cari pengirim / subjek") }, singleLine = true,
+                            placeholder = { Text("Cari layanan / pengirim / subjek") }, singleLine = true,
                          shape = FieldShape, colors = fieldColors())
                         Spacer(Modifier.height(8.dp))
                     }
@@ -816,7 +846,7 @@ fun EmAiApp(activity: MainActivity) {
                                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Bg)
                                 ) { Text("+ Tambah akun") }
                             }
-                        } else if (shown.isEmpty() && !loading) {
+                        } else if (shown.isEmpty() && !loading && search.isBlank()) {
                             Column(
                                 Modifier.fillMaxSize().padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -853,6 +883,43 @@ fun EmAiApp(activity: MainActivity) {
                                     .entries.sortedByDescending { it.value.size }
                             val display: List<Any> = if (search.isBlank()) shown else {
                                 val out = mutableListOf<Any>()
+                                // Belum/sudah dipakai registrasi layanan yang
+                                // dicari, dicek ke Inbox semua akun. Akun yang
+                                // belum selesai dicek tidak diklaim bersih.
+                                val q = search.trim()
+                                fun markKey(a: Account) = a.id + "|" + q.lowercase()
+                                val belum = accounts.filter {
+                                    usageMap[it.id] == 0 && markKey(it) !in usedMarks
+                                }
+                                val sudah = accounts.filter {
+                                    (usageMap[it.id] ?: 0) > 0 || markKey(it) in usedMarks
+                                }
+                                val gagal = accounts.filter {
+                                    usageMap.containsKey(it.id) &&
+                                        usageMap[it.id] == null && markKey(it) !in usedMarks
+                                }
+                                out.add(UsageHeader(
+                                    "Belum dipakai buat \"$q\" (${belum.size} akun)", "h-belum"))
+                                if (usageChecking) out.add(UsageHeader(
+                                    "Mengecek ${accounts.size} akun…", "h-cek"))
+                                belum.forEach { out.add(UsageAcc(it, "Salin", used = false)) }
+                                out.add(UsageHeader(
+                                    "Sudah dipakai (${sudah.size} akun)", "h-sudah"))
+                                sudah.forEach { a ->
+                                    val n = usageMap[a.id] ?: 0
+                                    out.add(UsageAcc(a,
+                                        if (n > 0) "$n cocok" else "manual", used = true))
+                                }
+                                if (gagal.isNotEmpty()) {
+                                    out.add(UsageHeader(
+                                        "Gagal dicek (${gagal.size} akun)", "h-gagal"))
+                                    gagal.forEach {
+                                        out.add(UsageAcc(it, "gagal cek",
+                                            used = true, failed = true))
+                                    }
+                                }
+                                out.add(UsageHeader(
+                                    "Email cocok di akun aktif", "h-aktif"))
                                 for ((cat, list) in grouped) {
                                     out.add(cat to list.size)
                                     if (cat in expandedCats) out.addAll(list)
@@ -860,8 +927,74 @@ fun EmAiApp(activity: MainActivity) {
                                 out
                             }
                             LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                                items(display, key = { if (it is Msg) "m" + it.uid else "c" + (it as Pair<*, *>).first }) { item ->
-                                  if (item is Pair<*, *>) {
+                                items(display, key = {
+                                    when (it) {
+                                        is Msg -> "m" + it.uid
+                                        is UsageHeader -> it.key
+                                        is UsageAcc -> "a" + it.acc.id + it.used + it.failed
+                                        else -> "c" + (it as Pair<*, *>).first
+                                    }
+                                }) { item ->
+                                  if (item is UsageHeader) {
+                                    Text(item.text, color = accent, fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp))
+                                    HorizontalDivider(color = Panel, thickness = 1.dp)
+                                  } else if (item is UsageAcc) {
+                                    val a = item.acc
+                                    val q = search.trim()
+                                    val markKey = a.id + "|" + q.lowercase()
+                                    Row(Modifier.fillMaxWidth().combinedClickable(
+                                        onClick = {
+                                            if (!item.used) {
+                                                clipboard.setText(AnnotatedString(a.email))
+                                                toast = "${a.email} tersalin, siap buat registrasi"
+                                            } else {
+                                                activeId = a.id
+                                                Store.setActiveId(ctx, a.id)
+                                                folder = "Inbox"
+                                            }
+                                        },
+                                        onLongClick = {
+                                            vibrate(ctx)
+                                            when {
+                                                !item.used -> {
+                                                    usedMarks = Store.setUsedMark(
+                                                        ctx, markKey, true)
+                                                    toast = "${a.email} ditandai sudah dipakai buat \"$q\""
+                                                }
+                                                markKey in usedMarks &&
+                                                    (usageMap[a.id] ?: 0) == 0 -> {
+                                                    usedMarks = Store.setUsedMark(
+                                                        ctx, markKey, false)
+                                                    toast = "Tanda manual ${a.email} dihapus"
+                                                }
+                                                else -> toast =
+                                                    "Sudah ada email cocok di ${a.email}"
+                                            }
+                                        }
+                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(a.email,
+                                                color = if (item.used) Muted else Txt,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (item.used)
+                                                    FontWeight.Normal else FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
+                                            if (!item.used) Text(
+                                                "Ketuk salin • tekan lama tandai sudah dipakai",
+                                                color = Muted, fontSize = 11.sp)
+                                        }
+                                        Text(item.info,
+                                            color = if (item.failed)
+                                                Color(0xFFFF5252) else accent,
+                                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    HorizontalDivider(color = Panel, thickness = 1.dp)
+                                  } else if (item is Pair<*, *>) {
                                     val cat = item.first as String; val n = item.second as Int
                                     Row(Modifier.fillMaxWidth().clickable {
                                         expandedCats = if (cat in expandedCats) expandedCats - cat else expandedCats + cat

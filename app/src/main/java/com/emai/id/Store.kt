@@ -80,6 +80,22 @@ object Store {
     fun setSetting(ctx: Context, key: String, v: Boolean) =
         prefs(ctx, "emai_settings").edit().putBoolean(key, v).apply()
 
+    /** Tanda manual "akun ini sudah dipakai registrasi layanan X":
+     *  kunci "accId|layanan" (layanan huruf kecil). Disimpan sebagai
+     *  string JSON biar ikut backup format muse-multi. */
+    fun usedMarks(ctx: Context): Set<String> = runCatching {
+        val arr = JSONArray(prefs(ctx, "emai_settings")
+            .getString("used_marks", "[]") ?: "[]")
+        List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
+    }.getOrDefault(emptySet())
+
+    fun setUsedMark(ctx: Context, key: String, on: Boolean): Set<String> {
+        val next = if (on) usedMarks(ctx) + key else usedMarks(ctx) - key
+        prefs(ctx, "emai_settings").edit()
+            .putString("used_marks", JSONArray(next.toList()).toString()).apply()
+        return next
+    }
+
 
     fun cacheMsgs(ctx: Context, accId: String, folder: String, msgs: List<Msg>) {
         val arr = JSONArray()

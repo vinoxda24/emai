@@ -479,6 +479,22 @@ class ImapClient(private val acc: Account) {
         } finally { runCatching { cmd("LOGOUT") }; close() }
     }
 
+    /** Hitung email cocok pengirim/subjek saja (tanpa isi, tanpa FETCH):
+     *  buat cek akun sudah dipakai registrasi layanan tertentu atau belum.
+     *  Isi email sengaja tidak dihitung biar sebutan nama layanan di badan
+     *  email lain tidak bikin akun dianggap sudah dipakai. */
+    fun searchCount(label: String, query: String): Int {
+        connect()
+        try {
+            selectFirst(label)
+            val qq = q(query)
+            val lines = cmd("UID SEARCH OR FROM $qq SUBJECT $qq")
+            return lines.firstOrNull { it.startsWith("* SEARCH") }
+                ?.removePrefix("* SEARCH")?.trim()?.split(Regex("\\s+"))
+                ?.count { it.toLongOrNull() != null } ?: 0
+        } finally { runCatching { cmd("LOGOUT") }; close() }
+    }
+
     /** Lampiran email: ambil raw MIME lalu parse bagian filename. */
     fun fetchAttachments(label: String, uid: Long): List<Attachment> {
         connect()
