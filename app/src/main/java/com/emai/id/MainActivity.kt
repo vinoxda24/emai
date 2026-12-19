@@ -1019,14 +1019,14 @@ fun EmAiApp(activity: MainActivity) {
                                                                         "Sudah ada email cocok di ${a.email}"
                                                                 }
                                                             }
-                                                        ).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                                        ).padding(horizontal = 10.dp, vertical = 5.dp)) {
                                                         Text(a.email,
                                                             color = when {
                                                                 first -> Bg
                                                                 u.used -> Muted
                                                                 else -> Txt
                                                             },
-                                                            fontSize = 12.sp,
+                                                            fontSize = 11.sp,
                                                             fontWeight = if (u.used && !first)
                                                                 FontWeight.Normal
                                                                 else FontWeight.Bold,
@@ -1039,7 +1039,7 @@ fun EmAiApp(activity: MainActivity) {
                                                                 u.failed -> Color(0xFFFF5252)
                                                                 else -> accent
                                                             },
-                                                            fontSize = 10.sp,
+                                                            fontSize = 9.sp,
                                                             fontWeight = FontWeight.Bold)
                                                     }
                                                 }
