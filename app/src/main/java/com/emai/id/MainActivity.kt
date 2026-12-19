@@ -1185,11 +1185,11 @@ fun EmAiApp(activity: MainActivity) {
                                 Row(Modifier.fillMaxWidth()) {
                                     row.forEach { (label, icon, badge) ->
                                         val on = folder == label
-                                        Box(
+                                        Column(
                                             Modifier.weight(1f).clickable {
                                                     folder = label; drawerOpen = false; selMode = false
-                                                }.padding(vertical = 8.dp),
-                                            contentAlignment = Alignment.Center
+                                                }.padding(vertical = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                           Box(
                                             Modifier.size(width = 56.dp, height = 40.dp)
@@ -1215,6 +1215,12 @@ fun EmAiApp(activity: MainActivity) {
                                                 }
                                             }
                                           }
+                                            // Label kecil di bawah ikon (Bos)
+                                            Text(label,
+                                                color = if (on) accent else Muted,
+                                                fontSize = 9.sp, lineHeight = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -1263,7 +1269,7 @@ fun EmAiApp(activity: MainActivity) {
 
                 // List akun muncul di ATAS panel menu (drawer tetap tampil,
                 // panel akun tetap di bawah menu), jangan mojok di bawah layar.
-                // Tinggi drawer: menu 132 + jarak 10 + panel akun 46 + bawah 92 (di atas burger).
+                // Tinggi drawer: menu 146 + jarak 10 + panel akun 46 + bawah 92 (di atas burger).
                 AnimatedVisibility(
                     visible = sheetOpen,
                     // Buka/nutup kayak tikar: panel list email saja yang
@@ -1277,7 +1283,7 @@ fun EmAiApp(activity: MainActivity) {
                     // Lebar panel list email sama persis panel menu (240dp),
                     // tingginya dipendekin (maks 240dp, sisanya scroll).
                     Box(
-                        Modifier.padding(start = 10.dp, bottom = 290.dp)
+                        Modifier.padding(start = 10.dp, bottom = 304.dp)
                             .width(240.dp)
                             .clip(FieldShape).background(Panel).padding(8.dp)
                     ) {
