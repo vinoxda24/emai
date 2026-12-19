@@ -1594,6 +1594,7 @@ fontSize = 13.sp, lineHeight = 16.sp,
     }
     if (addOpen) {
         AddAccountDialog(accent,
+            existing = accounts.map { it.email },
             onDismiss = { addOpen = false },
             onSave = { acc, done ->
                 scope.launch {
@@ -1979,7 +1980,7 @@ fun ComposeScreen(
 
 @Composable
 fun AddAccountDialog(
-    accent: Color, onDismiss: () -> Unit,
+    accent: Color, existing: List<String>, onDismiss: () -> Unit,
     onSave: (Account, (String) -> Unit) -> Unit,
 ) {
     var email by remember { mutableStateOf("") }
@@ -2006,6 +2007,47 @@ fun AddAccountDialog(
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Email),
                 shape = FieldShape, colors = fieldColors())
+            // Auto detek email yang diketik (Bos): sudah ada/sudah login
+            // di EmAil atau belum, plus saran email lama yang mirip biar
+            // ngga lupa nama. Titik di nama Gmail diabaikan (sama saja).
+            fun norm(e: String): String {
+                val parts = e.trim().lowercase().split("@", limit = 2)
+                return if (parts.size == 2)
+                    parts[0].replace(".", "") + "@" + parts[1] else parts[0]
+            }
+            val q = email.trim()
+            val exact = q.isNotEmpty() && existing.any { norm(it) == norm(q) }
+            val saran = if (q.length >= 2 && !exact)
+                existing.filter { norm(it).contains(norm(q).substringBefore("@")) }
+                    .take(6) else emptyList()
+            when {
+                exact -> Text("✓ Sudah ada di EmAil, sudah login",
+                    color = accent, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold)
+                saran.isNotEmpty() -> {
+                    Text("Email lama yang mirip, ketuk buat isi:",
+                        color = Muted, fontSize = 11.sp)
+                    saran.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { e ->
+                                Box(Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Panel)
+                                    .clickable { email = e }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                    Text(e, color = Txt, fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                q.contains("@") -> Text("Belum ada di EmAil, email baru",
+                    color = Muted, fontSize = 11.sp)
+            }
             if (isGmail) {
                 Button(
                     onClick = {
