@@ -368,7 +368,8 @@ class ImapClient(private val acc: Account) {
                 // berkonteks OTP, mis. "Kode OTP tes") — cek body
                 // dulu sebelum baseline menelan permanen.
                 val otpCtx = Regex(
-                    "(?i)otp|verifikasi|verification|kode|code|pin|passcode")
+                    "(?i)otp|verifikasi|verification|kode|code|pin|passcode|" +
+                    "コード|認証|ログイン|验证码|驗證|인증|코드|código|codigo")
                 val candidates = msgs.filter {
                     (it.ts == 0L || it.ts >= now - 10 * 60 * 1000L) &&
                         otpCtx.containsMatchIn(it.subject)
@@ -572,8 +573,10 @@ class ImapClient(private val acc: Account) {
                     part = part.substringBefore("\n--").trim()
                         .removeSuffix(")").trim()
                     val decoded = decodeTransfer(part, headers)
-                    val clean = if (type == "text/html") stripHtml(decoded)
-                        else decoded.trim()
+                    // Sebagian pengirim (Meta) menaruh HTML mentah di
+                    // part text/plain: bersihkan juga kalau kelihatan HTML.
+                    val clean = if (type == "text/html" || looksHtml(decoded))
+                        stripHtml(decoded) else decoded.trim()
                     if (clean.isNotBlank()) return clean
                 }
                 idx = body.indexOf("Content-Type: $type", idx + 1, ignoreCase = true)
@@ -587,7 +590,15 @@ class ImapClient(private val acc: Account) {
                 if (d.isNotBlank() && d.none { it == '\uFFFD' }) return d.trim()
             }
         }
-        return decodeQuotedPrintable(body).trim()
+        val qp = decodeQuotedPrintable(body).trim()
+        return if (looksHtml(qp)) stripHtml(qp) else qp
+    }
+
+    private fun looksHtml(s: String): Boolean {
+        val t = s.lowercase()
+        return t.contains("<html") || t.contains("</style>") ||
+            t.contains("<table") || t.contains("<body") ||
+            Regex("<(div|span|td|tr|p)[ >]").containsMatchIn(t)
     }
 
     private fun decodeTransfer(part: String, headers: String): String {

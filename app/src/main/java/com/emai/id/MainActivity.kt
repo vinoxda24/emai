@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -594,12 +595,19 @@ fun EmAiApp(activity: MainActivity) {
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali", tint = Txt,
                             modifier = Modifier.size(22.dp).clickable { reading = null })
-                        Text(m.subject, color = Txt, fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // Tekan lama buat pilih + salin teks sebagian (Bos)
+                        SelectionContainer(Modifier.weight(1f)) {
+                            Text(m.subject, color = Txt, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Text(m.from, color = Muted, fontSize = 13.sp)
-                    Text(m.date, color = Muted, fontSize = 12.sp)
+                    SelectionContainer {
+                        Column {
+                            Text(m.from, color = Muted, fontSize = 13.sp)
+                            Text(m.date, color = Muted, fontSize = 12.sp)
+                        }
+                    }
                     HorizontalDivider(color = Panel)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -616,7 +624,10 @@ fun EmAiApp(activity: MainActivity) {
                                     Text("Salin kode $code", fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Text(linkifyBody(readingBody!!, accent), color = Txt, fontSize = 14.sp)
+                            SelectionContainer {
+                                Text(linkifyBody(readingBody!!, accent),
+                                    color = Txt, fontSize = 14.sp)
+                            }
                             if (readingBody!!.startsWith("Gagal memuat isi")) {
                                 Button(onClick = { openMsg(m) },
                                     colors = ButtonDefaults.buttonColors(

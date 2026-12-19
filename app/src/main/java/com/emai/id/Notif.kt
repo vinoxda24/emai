@@ -1522,12 +1522,20 @@ class MailCheckWorker(ctx: Context, params: WorkerParameters) :
 /** Deteksi kode OTP 4-8 digit dengan konteks OTP/verifikasi/kode. */
 fun extractOtp(subject: String, body: String = ""): String? {
     val text = "$subject\n$body"
+    // Konteks OTP multibahasa (Bos: email Meta bahasa Jepang
+    // "ログインするにはコード「264965」" tidak terdeteksi).
     val ctx = "(?:otp|verifikasi|verification|kode keamanan|security code|" +
-        "kode|code|pin|passcode|one[- ]time|sandi sekali)"
+        "kode|code|pin|passcode|one[- ]time|sandi sekali|" +
+        "コード|認証|ログイン|验证码|驗證|인증|코드|" +
+        "código|codigo|kod|رمز|код|รหัส)"
     Regex("(?i)$ctx[^0-9]{0,40}([0-9]{4,8})\\b").find(text)?.let {
         return it.groupValues[1]
     }
     Regex("(?i)\\b([0-9]{4,8})\\b[^0-9]{0,40}$ctx").find(text)?.let {
+        return it.groupValues[1]
+    }
+    // Kode dalam kurung di subjek, mis. 「264965」 / [123456]
+    Regex("[「\\[({]([0-9]{4,8})[」\\])}]").find(subject)?.let {
         return it.groupValues[1]
     }
     // Subjek berisi kode 6 digit berdiri sendiri
