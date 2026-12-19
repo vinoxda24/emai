@@ -98,9 +98,12 @@ var Bg by mutableStateOf(Bg0); var Panel by mutableStateOf(Panel0)
 var Cell by mutableStateOf(Cell0); var Txt by mutableStateOf(Txt0)
 var Muted by mutableStateOf(Muted0); var AccentCur by mutableStateOf(Accent0)
 /** Baris hasil pencarian belum/sudah dipakai registrasi. */
-data class UsageHeader(val text: String, val key: String)
+data class UsageHeader(val text: String, val key: String,
+                       val section: String? = null)
 data class UsageAcc(val acc: Account, val info: String,
                     val used: Boolean, val failed: Boolean = false)
+/** Grid pil akun 2 kolom biar daftar akun ngga numpuk scroll panjang. */
+data class UsageGrid(val rows: List<UsageAcc>, val key: String)
 
 /** Angka badge pas di tengah lingkaran: buang font padding + pangkas line height. */
 val BadgeTextStyle = TextStyle(
@@ -360,6 +363,10 @@ fun EmAiApp(activity: MainActivity) {
     var usageMap by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
     var usageChecking by remember { mutableStateOf(false) }
     var usedMarks by remember { mutableStateOf(Store.usedMarks(ctx)) }
+    // Belum dipakai default kebuka (grid pil 2 kolom, yang pertama
+    // disorot siap salin) biar langsung ketemu tanpa cek satu-satu.
+    // Sudah/gagal default tertutup, cuma header + jumlah, ketuk buat buka.
+    var expandedUsage by remember { mutableStateOf(setOf("belum")) }
     var backupStatus by remember { mutableStateOf(AutoBackup.lastStatus(ctx)) }
     var pickBackupMode by remember { mutableStateOf<String?>(null) }
     var pickDriveBackupIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -899,24 +906,33 @@ fun EmAiApp(activity: MainActivity) {
                                         usageMap[it.id] == null && markKey(it) !in usedMarks
                                 }
                                 out.add(UsageHeader(
-                                    "Belum dipakai buat \"$q\" (${belum.size} akun)", "h-belum"))
+                                    "Belum dipakai buat \"$q\" (${belum.size} akun)",
+                                    "h-belum", section = "belum"))
                                 if (usageChecking) out.add(UsageHeader(
                                     "Mengecek ${accounts.size} akun…", "h-cek"))
-                                belum.forEach { out.add(UsageAcc(it, "Salin", used = false)) }
+                                if ("belum" in expandedUsage && belum.isNotEmpty())
+                                    out.add(UsageGrid(
+                                        belum.map { UsageAcc(it, "Salin", used = false) },
+                                        "g-belum"))
                                 out.add(UsageHeader(
-                                    "Sudah dipakai (${sudah.size} akun)", "h-sudah"))
-                                sudah.forEach { a ->
-                                    val n = usageMap[a.id] ?: 0
-                                    out.add(UsageAcc(a,
-                                        if (n > 0) "$n cocok" else "manual", used = true))
-                                }
+                                    "Sudah dipakai (${sudah.size} akun)",
+                                    "h-sudah", section = "sudah"))
+                                if ("sudah" in expandedUsage && sudah.isNotEmpty())
+                                    out.add(UsageGrid(sudah.map { a ->
+                                        val n = usageMap[a.id] ?: 0
+                                        UsageAcc(a,
+                                            if (n > 0) "$n cocok" else "manual",
+                                            used = true)
+                                    }, "g-sudah"))
                                 if (gagal.isNotEmpty()) {
                                     out.add(UsageHeader(
-                                        "Gagal dicek (${gagal.size} akun)", "h-gagal"))
-                                    gagal.forEach {
-                                        out.add(UsageAcc(it, "gagal cek",
-                                            used = true, failed = true))
-                                    }
+                                        "Gagal dicek (${gagal.size} akun)",
+                                        "h-gagal", section = "gagal"))
+                                    if ("gagal" in expandedUsage)
+                                        out.add(UsageGrid(gagal.map {
+                                            UsageAcc(it, "gagal cek",
+                                                used = true, failed = true)
+                                        }, "g-gagal"))
                                 }
                                 out.add(UsageHeader(
                                     "Email cocok di akun aktif", "h-aktif"))
@@ -931,67 +947,105 @@ fun EmAiApp(activity: MainActivity) {
                                     when (it) {
                                         is Msg -> "m" + it.uid
                                         is UsageHeader -> it.key
-                                        is UsageAcc -> "a" + it.acc.id + it.used + it.failed
+                                        is UsageGrid -> it.key
                                         else -> "c" + (it as Pair<*, *>).first
                                     }
                                 }) { item ->
                                   if (item is UsageHeader) {
-                                    Text(item.text, color = accent, fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 10.dp))
-                                    HorizontalDivider(color = Panel, thickness = 1.dp)
-                                  } else if (item is UsageAcc) {
-                                    val a = item.acc
-                                    val q = search.trim()
-                                    val markKey = a.id + "|" + q.lowercase()
-                                    Row(Modifier.fillMaxWidth().combinedClickable(
-                                        onClick = {
-                                            if (!item.used) {
-                                                clipboard.setText(AnnotatedString(a.email))
-                                                toast = "${a.email} tersalin, siap buat registrasi"
-                                            } else {
-                                                activeId = a.id
-                                                Store.setActiveId(ctx, a.id)
-                                                folder = "Inbox"
-                                            }
-                                        },
-                                        onLongClick = {
-                                            vibrate(ctx)
-                                            when {
-                                                !item.used -> {
-                                                    usedMarks = Store.setUsedMark(
-                                                        ctx, markKey, true)
-                                                    toast = "${a.email} ditandai sudah dipakai buat \"$q\""
-                                                }
-                                                markKey in usedMarks &&
-                                                    (usageMap[a.id] ?: 0) == 0 -> {
-                                                    usedMarks = Store.setUsedMark(
-                                                        ctx, markKey, false)
-                                                    toast = "Tanda manual ${a.email} dihapus"
-                                                }
-                                                else -> toast =
-                                                    "Sudah ada email cocok di ${a.email}"
-                                            }
-                                        }
-                                    ).padding(horizontal = 16.dp, vertical = 12.dp),
+                                    val sec = item.section
+                                    Row(Modifier.fillMaxWidth()
+                                        .then(if (sec != null) Modifier.clickable {
+                                            expandedUsage = if (sec in expandedUsage)
+                                                expandedUsage - sec else expandedUsage + sec
+                                        } else Modifier)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(a.email,
-                                                color = if (item.used) Muted else Txt,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (item.used)
-                                                    FontWeight.Normal else FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis)
-                                            if (!item.used) Text(
-                                                "Ketuk salin • tekan lama tandai sudah dipakai",
-                                                color = Muted, fontSize = 11.sp)
+                                        Text(item.text, color = accent, fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f))
+                                        if (sec != null) Icon(
+                                            if (sec in expandedUsage)
+                                                Icons.Filled.KeyboardArrowUp
+                                            else Icons.Filled.KeyboardArrowDown, null,
+                                            tint = accent, modifier = Modifier.size(20.dp))
+                                    }
+                                    HorizontalDivider(color = Panel, thickness = 1.dp)
+                                  } else if (item is UsageGrid) {
+                                    // Grid pil akun 2 kolom: daftar multi-email
+                                    // ngga numpuk jadi scroll panjang. Pil
+                                    // pertama belum-dipakai disorot aksen,
+                                    // ketuk langsung salin buat registrasi.
+                                    val q = search.trim()
+                                    Column(Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        item.rows.chunked(2).forEachIndexed { ri, row ->
+                                            Row(Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                row.forEachIndexed { ci, u ->
+                                                    val a = u.acc
+                                                    val markKey = a.id + "|" + q.lowercase()
+                                                    val first = !u.used && ri == 0 && ci == 0
+                                                    Column(Modifier.weight(1f)
+                                                        .clip(RoundedCornerShape(99.dp))
+                                                        .background(if (first) accent else Panel)
+                                                        .combinedClickable(
+                                                            onClick = {
+                                                                if (!u.used) {
+                                                                    clipboard.setText(
+                                                                        AnnotatedString(a.email))
+                                                                    toast = "${a.email} tersalin, siap buat registrasi"
+                                                                } else {
+                                                                    activeId = a.id
+                                                                    Store.setActiveId(ctx, a.id)
+                                                                    folder = "Inbox"
+                                                                }
+                                                            },
+                                                            onLongClick = {
+                                                                vibrate(ctx)
+                                                                when {
+                                                                    !u.used -> {
+                                                                        usedMarks = Store.setUsedMark(
+                                                                            ctx, markKey, true)
+                                                                        toast = "${a.email} ditandai sudah dipakai buat \"$q\""
+                                                                    }
+                                                                    markKey in usedMarks &&
+                                                                        (usageMap[a.id] ?: 0) == 0 -> {
+                                                                        usedMarks = Store.setUsedMark(
+                                                                            ctx, markKey, false)
+                                                                        toast = "Tanda manual ${a.email} dihapus"
+                                                                    }
+                                                                    else -> toast =
+                                                                        "Sudah ada email cocok di ${a.email}"
+                                                                }
+                                                            }
+                                                        ).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                                        Text(a.email,
+                                                            color = when {
+                                                                first -> Bg
+                                                                u.used -> Muted
+                                                                else -> Txt
+                                                            },
+                                                            fontSize = 12.sp,
+                                                            fontWeight = if (u.used && !first)
+                                                                FontWeight.Normal
+                                                                else FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis)
+                                                        Text(if (first) "Siap dipakai • ketuk salin"
+                                                                else u.info,
+                                                            color = when {
+                                                                first -> Bg
+                                                                u.failed -> Color(0xFFFF5252)
+                                                                else -> accent
+                                                            },
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                                            }
                                         }
-                                        Text(item.info,
-                                            color = if (item.failed)
-                                                Color(0xFFFF5252) else accent,
-                                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                     HorizontalDivider(color = Panel, thickness = 1.dp)
                                   } else if (item is Pair<*, *>) {
